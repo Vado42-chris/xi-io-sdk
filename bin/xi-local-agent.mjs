@@ -503,7 +503,7 @@ async function chat(messages,{signal}={}){
       messages.push({role:'tool',content});
     }
   }
-  throw new Error('TOOL_SPIN_LIMIT');
+  throw new Error('REALIZATION_OR_TOOL_SPIN_LIMIT');
 }
 
 async function readOneShotInput() {
@@ -600,7 +600,16 @@ export async function main(){
   ].join('\n'));
   try{
     while(true){
-      const input=(await rl.question('xi> ')).trim();
+      let input=(await rl.question('xi> ')).trim();
+      if(input==='<<<'){
+        const lines=[];
+        while(true){
+          const next=await rl.question('... ');
+          if(next.trim()==='>>>') break;
+          lines.push(next);
+        }
+        input=lines.join('\n').trim();
+      }
       if(!input)continue;
       if(input==='/exit'||input==='/quit')break;
       if(input==='/help'){printInteractiveHelp();continue;}

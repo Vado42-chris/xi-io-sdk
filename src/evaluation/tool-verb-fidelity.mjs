@@ -328,6 +328,22 @@ export function evaluateAgentResponseRealization({
   }
   for (const fault of scoreArithmeticFaults(own)) blockers.push(fault);
 
+  if (!response.trim()) blockers.push('EMPTY_ASSISTANT_RESPONSE');
+  const trimmed = response.trim();
+  const unwrapped = trimmed.startsWith('```') ? trimmed.replace(/^```(?:json)?\s*|\s*```$/g, '').trim() : trimmed;
+  if (unwrapped.startsWith('{') && unwrapped.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(unwrapped);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+          Object.prototype.hasOwnProperty.call(parsed, 'provider_effect') &&
+          (Object.prototype.hasOwnProperty.call(parsed, 'ok') ||
+           Object.prototype.hasOwnProperty.call(parsed, 'output') ||
+           Object.prototype.hasOwnProperty.call(parsed, 'state') ||
+           Object.prototype.hasOwnProperty.call(parsed, 'schema'))) {
+        blockers.push('PSEUDO_TOOL_RESULT_ENVELOPE_IN_ASSISTANT_TEXT');
+      }
+    } catch {}
+  }
   if (pseudoCalls.length) blockers.push('PSEUDO_TOOL_JSON_IN_ASSISTANT_TEXT');
   for (const call of pseudoCalls) {
     if (available.size && !available.has(call.name)) blockers.push(`INVENTED_TOOL_INTERFACE:${call.name}`);
