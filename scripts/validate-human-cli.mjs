@@ -20,7 +20,7 @@ function run(args,{cwd=root,input='',env={}}={}){
     encoding:'utf8',
     timeout:12_000,
     maxBuffer:4*1024*1024,
-    env:{XIIO_RUNNER_SEARCH_ROOTS:root,...process.env,...env},
+    env:{...process.env,XIIO_RUNNER_SEARCH_ROOTS:root,...env},
   });
   assert.equal(result.error,undefined);
   return result;
