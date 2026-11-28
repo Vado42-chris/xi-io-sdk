@@ -44,7 +44,7 @@ function run(args,{home,cwd=root,input='',env={}}={}){
     encoding:'utf8',
     timeout:15_000,
     maxBuffer:4*1024*1024,
-    env:{XIIO_RUNNER_SEARCH_ROOTS:root,...process.env,XIIO_OOR_STATE_PATH:oorState,...(home?{HOME:home}:{}),...env},
+    env:{...process.env,XIIO_OOR_STATE_PATH:oorState,...(home?{HOME:home}:{}),XIIO_RUNNER_SEARCH_ROOTS:root,...env},
   });
   assert.equal(result.error,undefined);
   return result;
