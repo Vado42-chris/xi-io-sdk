@@ -50,6 +50,8 @@ const CLAIM_PATTERNS = Object.freeze([
   new RegExp(`\\b(?:${MEASUREMENT_VERBS})\\s+\\d+\\b`, 'i'),
   /* Noun form: "Gate Simulation Result" / "passes the gate simulation" without a native call. */
   /\b(?:gate\s+simulation|simulation\s+result|passes\s+the\s+(?:gate\s+)?simulation)\b/i,
+  // A successful build/test claim requires real runtime evidence, not just prose.
+  /\b(?:the\s+)?(?:build|tests?|suites?|checks?)\s+(?:passed|succeeded)\b/i,
   /\b(?:and|&)\s+simulate\b/i,
   /^[^A-Za-z0-9]*(?:stored|saved|updated|recorded|filed|bound|applied|completed)\b/im,
   /\b(?:is|are|was|were|has\s+been|have\s+been)\s+(?:now\s+)?(?:complete|completed|done|finished|bound|applied|installed|deployed)\b/i,
