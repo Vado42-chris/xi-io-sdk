@@ -212,6 +212,7 @@ function printInteractiveHelp() {
     '  /workspace   current directory, model, mode, Ollama state',
     '  /tools       local files/git/runtime + xi-io registry/ACK tool surface',
     '  /commands    ACK/baseline/cadence command registry',
+    '  /registry    local-only alias for /commands',
     '  /ack         ACK command subset',
     '  /model       selected local Ollama model',
     '  /models      installed Ollama models',
@@ -614,7 +615,12 @@ export async function main(){
       if(input==='/exit'||input==='/quit')break;
       if(input==='/help'){printInteractiveHelp();continue;}
       if(input==='/tools'){printHumanRegistry('tools');continue;}
-      if(input==='/commands'||input==='/registry'){printHumanRegistry('commands');continue;}
+      if(input==='/registry'){
+        console.log('Local SDK catalog (read-only). Authenticated portfolio lookup and AI Mail custody were not checked.');
+        printHumanRegistry('commands');
+        continue;
+      }
+      if(input==='/commands'){printHumanRegistry('commands');continue;}
       if(input==='/ack'){printHumanRegistry('ack');continue;}
       if(input==='/model'){console.log(`model=${model} ollama=${ollama}`);continue;}
       if(input==='/models'){
