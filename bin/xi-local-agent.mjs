@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
+import {createInteractiveInputStream,createInteractiveTurnReader} from '../src/cli/interactive-turn-reader.mjs';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -211,6 +212,7 @@ function printInteractiveHelp() {
     '  /workspace   current directory, model, mode, Ollama state',
     '  /tools       local files/git/runtime + xi-io registry/ACK tool surface',
     '  /commands    ACK/baseline/cadence command registry',
+    '  /registry    local-only alias for /commands',
     '  /ack         ACK command subset',
     '  /model       selected local Ollama model',
     '  /models      installed Ollama models',
@@ -503,7 +505,7 @@ async function chat(messages,{signal}={}){
       messages.push({role:'tool',content});
     }
   }
-  throw new Error('TOOL_SPIN_LIMIT');
+  throw new Error('REALIZATION_OR_TOOL_SPIN_LIMIT');
 }
 
 async function readOneShotInput() {
@@ -586,7 +588,9 @@ export async function main(){
     return;
   }
   const runtime=await localRuntimeStatus();
-  const rl=readline.createInterface({input:process.stdin,output:process.stdout});
+  const rawInput=createInteractiveInputStream(process.stdin);
+  const rl=readline.createInterface({input:rawInput,output:process.stdout,terminal:process.stdin.isTTY});
+  const turnReader=createInteractiveTurnReader(rl,{rawInputStream:rawInput});
   process.stdout.write([
     '',
     'xi-io local operator',
@@ -595,17 +599,28 @@ export async function main(){
     `Ollama: ${runtime.ollama_state}`,
     `Mode: ${execute?'BOUNDED EXECUTION':'PREVIEW / READ-ONLY'}`,
     'Prompt: xi>',
-    'Type /help for commands.',
+    'Type /help for commands. Use <<< then >>> to submit a multiline paste.',
     '',
   ].join('\n'));
   try{
     while(true){
-      const input=(await rl.question('xi> ')).trim();
-      if(!input)continue;
+      rl.setPrompt('xi> ');
+      rl.prompt();
+      const turn=await turnReader.nextTurn();
+      if(turn===null)break;
+      if(turn.error){console.error(`\nXIIO_CLI_BLOCKED=${turn.error}\n`);continue;}
+      const input=turn.framed?turn.text:turn.text.trim();
+      if(!input.trim())continue;
+      if(!turn.framed){
       if(input==='/exit'||input==='/quit')break;
       if(input==='/help'){printInteractiveHelp();continue;}
       if(input==='/tools'){printHumanRegistry('tools');continue;}
-      if(input==='/commands'||input==='/registry'){printHumanRegistry('commands');continue;}
+      if(input==='/registry'){
+        console.log('Local SDK catalog (read-only). Authenticated portfolio lookup and AI Mail custody were not checked.');
+        printHumanRegistry('commands');
+        continue;
+      }
+      if(input==='/commands'){printHumanRegistry('commands');continue;}
       if(input==='/ack'){printHumanRegistry('ack');continue;}
       if(input==='/model'){console.log(`model=${model} ollama=${ollama}`);continue;}
       if(input==='/models'){
@@ -635,6 +650,7 @@ export async function main(){
         console.log('session=cleared');
         continue;
       }
+      }
       messages.push({role:'user',content:input});
       try{
         console.log('\n'+await chat(messages)+'\n');
@@ -643,7 +659,7 @@ export async function main(){
         console.error(`\nXIIO_CLI_BLOCKED=${e.message}\n`);
       }
     }
-  } finally{rl.close();}
+  } finally{rl.close();process.stdin.unpipe(rawInput);rawInput.destroy();process.stdin.pause();}
 }
 
 if(import.meta.url===new URL(`file://${process.argv[1]}`).href) main();
