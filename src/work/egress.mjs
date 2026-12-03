@@ -26,7 +26,24 @@ function projection(row, i) {
   if (evidence && (!membership || typeof membership !== 'object' || Array.isArray(membership))) {
     throw new Error(`EVIDENCE_DESTINATION_MEMBERSHIP_REQUIRED:${ref}`);
   }
+  // Destination membership is an authorization-sensitive *projection*,
+  // never an arbitrary metadata bag. Refuse unknown fields and accessors
+  // before reading any property, including a private source payload.
+  const membershipFields = [
+    'manifest_ref','manifest_generation','registry_ref','registry_generation',
+    'registered_destination_ref','selected_destination_ref','privacy_class','consumer_ref',
+  ];
   if (evidence) {
+    if (Object.getPrototypeOf(membership) !== Object.prototype &&
+        Object.getPrototypeOf(membership) !== null) {
+      throw new Error(`EVIDENCE_DESTINATION_MEMBERSHIP_INVALID:${ref}`);
+    }
+    const keys = Reflect.ownKeys(membership);
+    if (keys.length !== membershipFields.length ||
+        keys.some(key => typeof key !== 'string' || !membershipFields.includes(key) ||
+          !Object.hasOwn(Object.getOwnPropertyDescriptor(membership,key) || {},'value'))) {
+      throw new Error(`EVIDENCE_DESTINATION_MEMBERSHIP_INVALID:${ref}`);
+    }
     const bound = [
       ['manifest_ref', row.manifest_ref],
       ['manifest_generation', row.manifest_generation],
@@ -61,7 +78,7 @@ function projection(row, i) {
     registry_generation: req(row.registry_generation, `REGISTRY_GENERATION_REQUIRED:${ref}`),
     registry_size_observed: row.registry_size_observed ?? null,
     surface_ref: req(row.surface_ref, `SURFACE_REF_REQUIRED:${ref}`),
-    destination_membership: evidence ? Object.freeze({ ...membership }) : null,
+    destination_membership: evidence ? Object.freeze(Object.fromEntries(membershipFields.map(key=>[key,membership[key]]))) : null,
     kind,
     status,
     provider_readback_ref: String(row.provider_readback_ref || '').trim() || null,
