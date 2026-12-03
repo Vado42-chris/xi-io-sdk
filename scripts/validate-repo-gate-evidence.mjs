@@ -2,7 +2,7 @@
 // Qualify the existing SDK reusable gate's optional product-evidence return.
 // No product list, deployment authority, provider effect or runner is created.
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -126,4 +126,57 @@ try {
   console.log('REPO_GATE_LOCKED_INSTALL_PASS cases=' + (matrix.length + 2) + ' missing_lock_effects=0');
 } finally {
   rmSync(installRoot, {recursive:true,force:true});
+}
+
+ 
+// Execute the actual shared workflow install step under a sandboxed PATH.
+// The replay's LOCKFILE_REQUIRED regression is retained; this ensures the hosted
+// gate consumes the same refusal and never runs an unlocked package installer.
+const installStep = workflow.split('      - name: Install locked dependencies\n')[1]
+  ?.split('      - name: Run gate of record\n')[0];
+const installScript = installStep?.split('        run: |\n')[1]
+  ?.replace(/^          /gm, '').trim();
+assert.ok(installScript, 'SHARED_LOCKED_INSTALL_STEP_MISSING');
+const installRoot = mkdtempSync(join(tmpdir(), 'xiio-sdk-locked-install-'));
+try {
+  const project = join(installRoot, 'project'), bin = join(installRoot, 'bin'), log = join(installRoot, 'installer-calls.txt');
+  mkdirSync(project); mkdirSync(bin);
+  for (const name of ['npm', 'bun', 'pnpm', 'corepack']) {
+    writeFileSync(join(bin, name),
+      `#!/bin/sh\nprintf '%s %s\\n' '${name}' "$*" >> "$XIIO_GATE_CALL_LOG"\nexit 0\n`,
+      {mode:0o755});
+  }
+  const runInstall = () => {
+    rmSync(log, {force:true});
+    return spawnSync('bash', ['-e', '-o', 'pipefail', '-c', installScript], {
+      cwd: project, encoding:'utf8',
+      env:{...process.env, PATH:bin+':'+process.env.PATH, XIIO_GATE_CALL_LOG:log}
+    });
+  };
+  writeFileSync(join(project, 'package.json'), '{"name":"locked-gate-hostile"}\n');
+  const refused = runInstall();
+  assert.equal(refused.status, 2, 'MISSING_LOCKFILE_MUST_EXIT_2');
+  assert.match(refused.stdout, /::error::LOCKFILE_REQUIRED/);
+  assert.equal(existsSync(log), false, 'UNLOCKED_INSTALLER_WAS_CALLED');
+  assert.equal(existsSync(join(project, 'package-lock.json')), false, 'UNLOCKED_INSTALL_GENERATED_LOCKFILE');
+  const locked = [
+    ['bun.lock', /bun install --frozen-lockfile/],
+    ['pnpm-lock.yaml', /corepack enable[\s\S]*pnpm install --frozen-lockfile/],
+    ['package-lock.json', /npm ci --no-audit --no-fund/]
+  ];
+  for (const [file, expected] of locked) {
+    writeFileSync(join(project, file), '{}\n');
+    const result = runInstall();
+    assert.equal(result.status, 0, 'LOCKED_BRANCH_FAILED:'+file);
+    assert.match(readFileSync(log, 'utf8'), expected, 'LOCKED_INSTALL_REGRESSED:'+file);
+    rmSync(join(project, file));
+  }
+  rmSync(join(project, 'package.json'));
+  const noPackage = runInstall();
+  assert.equal(noPackage.status, 0, 'NO_MANIFEST_SKIP_REGRESSED');
+  assert.match(noPackage.stdout, /NO_PACKAGE_JSON install skipped/);
+  assert.equal(existsSync(log), false, 'NO_MANIFEST_INSTALLER_WAS_CALLED');
+  console.log('REPO_GATE_LOCKFILE_PASS cases=5 unlocked=DENY frozen_bun_pnpm_npm=PRESERVED no_manifest=SKIP');
+} finally {
+  rmSync(installRoot, {recursive:true, force:true});
 }
