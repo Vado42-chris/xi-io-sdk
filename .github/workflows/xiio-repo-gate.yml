@@ -72,7 +72,7 @@ jobs:
           if [ -f bun.lock ] || [ -f bun.lockb ]; then bun install --frozen-lockfile
           elif [ -f pnpm-lock.yaml ]; then corepack enable && pnpm install --frozen-lockfile
           elif [ -f package-lock.json ]; then npm ci --no-audit --no-fund
-          elif [ -f package.json ]; then echo "::warning::UNLOCKED_INSTALL no lockfile"; npm install --no-audit --no-fund
+          elif [ -f package.json ]; then echo "::error::LOCKFILE_REQUIRED"; exit 2
           else echo "NO_PACKAGE_JSON install skipped"; fi
       - name: Run gate of record
         id: gate
