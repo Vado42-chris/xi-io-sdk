@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "xiio.framework.identity-root-first-writer-admission/v1",
+  "title": "DataForge identity-root first-writer admission",
+  "description": "Decision: docs/framework/adr/dataforge-identity-root-first-writer-v1.md. Verifier: scripts/identity-root-first-writer-contract.mjs (authoritative; this schema documents shape only).",
+  "type": "object",
+  "required": ["schema", "decision_ref", "resource_ref", "phase", "tenant_id", "workspace_id", "service_identity", "authentication", "provisioning", "ward"],
+  "properties": {
+    "schema": {"const": "xiio.framework.identity-root-first-writer-admission/v1"},
+    "decision_ref": {"const": "xi-io.net/docs/framework/adr/dataforge-identity-root-first-writer-v1.md"},
+    "resource_ref": {"const": "dataforge://root/identity"},
+    "phase": {"enum": ["BOOTSTRAP", "WRITE"]},
+    "environment": {"enum": ["dev", "test", "live"], "default": "live", "description": "Must equal the consumer's expected environment. dev/test need #1791 synthetic readback and a dev/test credentialRef; never admissible live."},
+    "tenant_id": {"type": "string"},
+    "workspace_id": {"type": "string"},
+    "service_identity": {
+      "type": "object",
+      "required": ["principal_id", "principal_kind", "managed_by", "credential_ref", "credential_generation", "credential_state"],
+      "properties": {
+        "principal_kind": {"const": "service"},
+        "managed_by": {"const": "xiio.framework"},
+        "credential_ref": {"type": "string", "description": "Logical credentialRef, e.g. keyring:xiio/service/<name>/<env> (Framework #1793 service-credential-lifecycle); never credential material."},
+        "credential_state": {"enum": ["ACTIVE", "ROTATED_OUT", "REVOKED", "SUSPENDED"]}
+      }
+    },
+    "authentication": {
+      "type": "object",
+      "required": ["state", "principal_id", "credential_generation", "evidence_ref", "expires_at", "via_user_sign_in"],
+      "properties": {"state": {"const": "VERIFIED"}, "via_user_sign_in": {"const": false}}
+    },
+    "provisioning": {
+      "type": "object",
+      "description": "Framework #1791 workspace-provisioning/v1 result body: LIVE_PROVISIONING_READBACK_VERIFIED for live, SYNTHETIC_PROVISIONING_VERIFIED for dev/test.",
+      "required": ["schema", "ok", "code", "execution_mode", "fixture_host_boundary", "installed_host_authority_verified", "independently_read_back", "tenant_id", "workspace_id", "record_digest"],
+      "properties": {"code": {"enum": ["LIVE_PROVISIONING_READBACK_VERIFIED", "SYNTHETIC_PROVISIONING_VERIFIED"]}, "execution_mode": {"enum": ["live", "synthetic"]}}
+    },
+    "ward": {
+      "type": "object",
+      "required": ["allowed", "origin_enforced", "capability", "principal_id", "tenant_id", "workspace_id", "resource_ref", "grant_id", "authorization_ref", "expires_at"],
+      "properties": {"capability": {"enum": ["dataforge.identity_root.bootstrap", "dataforge.identity_root.write"]}}
+    },
+    "bootstrap": {
+      "type": "object",
+      "description": "BOOTSTRAP only; refused on WRITE.",
+      "required": ["procedure_ref", "authorized_by_ref", "idempotency_key"]
+    }
+  }
+}
