@@ -230,6 +230,7 @@
     "check:shared-runtime-identity": "npm run check:account-binding && npm run check:launch-session && npm run check:installer-dependency-binding-client && npm run check:worker-runtime-package && npm run check:yar-return && npm run check:two-sided-provider-meter && npm run check:fractal-consumer-receipt && npm run check:fractal-consumer-receipt-cli && npm run check:installed-consumer-ownership",
     "check:product-surface-runtime": "node --test test/product-surface-runtime-installer.test.mjs",
     "check:installed-consumer-ownership": "node --test test/installed-consumer-ownership.test.mjs",
-    "check:agent-interaction-modes": "node --test test/agent-interaction-modes.test.mjs"
+    "check:agent-interaction-modes": "node --test test/agent-interaction-modes.test.mjs",
+    "check:dataforge-schemas": "node --test packages/dataforge-schemas/test/dataforge-ingest.test.mjs"
   }
 }
