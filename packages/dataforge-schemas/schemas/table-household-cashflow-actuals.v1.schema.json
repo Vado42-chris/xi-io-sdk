@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "xiio.dataforge.table.household-cashflow-actuals/v1",
+  "title": "Table_Household_Cashflow_Actuals",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "Entry_ID",
+    "Date",
+    "Source_Party",
+    "Category",
+    "Claimed_Contract_Rate",
+    "Actual_Cash_Received",
+    "Shortfall_Arrears",
+    "BINS_Ref"
+  ],
+  "properties": {
+    "Entry_ID": {
+      "type": "string",
+      "minLength": 1
+    },
+    "Date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "Source_Party": {
+      "type": "string",
+      "minLength": 1
+    },
+    "Category": {
+      "type": "string",
+      "minLength": 1,
+      "not": {
+        "enum": [
+          "imputed_rent",
+          "theoretical_rent",
+          "contractual_accrual",
+          "imputed",
+          "theoretical"
+        ]
+      }
+    },
+    "Claimed_Contract_Rate": {
+      "type": "number"
+    },
+    "Actual_Cash_Received": {
+      "type": "number"
+    },
+    "Shortfall_Arrears": {
+      "type": "number"
+    },
+    "BINS_Ref": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Registered BINS ResourceVersion of a verified bank-credit line when Actual_Cash_Received > 0"
+    }
+  }
+}

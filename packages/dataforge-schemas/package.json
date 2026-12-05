@@ -1,0 +1,15 @@
+{
+  "name": "@xi-io/dataforge-schemas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DataForge table schemas and hash-gated ingest. Storage location is not resource identity; every ingest requires a BINS ResourceVersion.",
+  "exports": {
+    ".": "./src/schemas.mjs",
+    "./ingest": "./src/ingest.mjs",
+    "./checker": "./src/resource-version-checker.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/dataforge-ingest.test.mjs"
+  }
+}
