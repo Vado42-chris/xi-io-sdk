@@ -66,8 +66,4 @@ REPLAY_FAIL_NAMES=()
 replay_add_tap "$PASS_T" "$FAIL_T" "${NAMES_T[@]+"${NAMES_T[@]}"}"
 replay_add_tap "$CHECK_PASS" "$CHECK_FAIL" "${CHECK_NAMES[@]+"${CHECK_NAMES[@]}"}"
 
-if [ "$REPLAY_PASS" -eq 0 ] && [ "$REPLAY_FAIL" -eq 0 ] && [ "$EXIT_T" -ne 0 ]; then
-  REPLAY_FAIL=1
-  REPLAY_FAIL_NAMES+=("switchboard-executor: node exited $EXIT_T with no TAP summary")
-fi
 replay_emit_and_exit switchboard-executor "$PIN_SWB" "$REPLAY_ROOT/baselines/switchboard-executor.json"

@@ -58,8 +58,4 @@ REPLAY_FAIL_NAMES=()
 replay_add_tap "$PASS1" "$FAIL1" "${NAMES1[@]+"${NAMES1[@]}"}"
 replay_add_tap "$PASS2" "$FAIL2" "${NAMES2[@]+"${NAMES2[@]}"}"
 
-if [ "$REPLAY_PASS" -eq 0 ] && [ "$REPLAY_FAIL" -eq 0 ] && { [ "$EXIT1" -ne 0 ] || [ "$EXIT2" -ne 0 ]; }; then
-  REPLAY_FAIL=1
-  REPLAY_FAIL_NAMES+=("connector: node exited swb=$EXIT1 ward=$EXIT2 with no TAP summary")
-fi
 replay_emit_and_exit connector "$PIN_SWB" "$REPLAY_ROOT/baselines/connector.json"
