@@ -14,7 +14,8 @@ Recommended platter paths:
 
 - **Box:** `/workspace/replay-work/<lane>` (separate from `/`)
 - **Loki:** `/home/chrishallberg/drives/big2/xiio-work/<lane>` — never `.../drives/big2/00_web/`
-- **Aries:** the NTFS volume labelled **Storage 1**. Confirm with `lsblk -o NAME,LABEL,FSTYPE,MOUNTPOINT` and `df`. The 2026-12-05 inventory showed fuseblk mounts labelled `Storage 11` and `Storage 22` at `/media/chrishallberg/Storage 11` and `/media/chrishallberg/Storage 22`; pass the mount that belongs to the volume labelled `Storage 1`. Never write clones to the Aries root filesystem (`/` was 100% full, ~6.8G free).
+- **Loki (also allowed):** the fresh-install tree `/home/chrishallberg/drives/big1/Xibalba-Projects/xi-io_framework_dec_05_2026/` (a `--dir` under this folder is allowed)
+- **Aries:** `/media/chrishallberg/Storage 22/xiio-work/<lane>` (Storage 22 only). **Storage 1 is reserved for case custody** and must not be used for software or replay work. The scripts refuse `/media/chrishallberg/Storage 11` and any path under `xiio-bins-custod`. Never write clones to the Aries root filesystem (`/` was 100% full, ~6.8G free).
 
 ## Node versions
 
@@ -46,7 +47,7 @@ $scripts/connector.sh --dir /workspace/replay-work/connector
 $scripts/identity-login.sh --dir /workspace/replay-work/identity-login
 ```
 
-On Loki, replace `--dir` with a path under `/home/chrishallberg/drives/big2/xiio-work/`. On Aries, use the Storage 1 platter path.
+On Loki, replace `--dir` with a path under `/home/chrishallberg/drives/big2/xiio-work/` or under `/home/chrishallberg/drives/big1/Xibalba-Projects/xi-io_framework_dec_05_2026/`. On Aries, use `/media/chrishallberg/Storage 22/xiio-work/<lane>` (never Storage 1, Storage 11, or xiio-bins-custod).
 
 The JSON line is on stdout; progress and git/npm noise is on stderr. A worker should treat exit `0` plus `"new_failures":[]` as green and only escalate when exit is `1`.
 
@@ -63,14 +64,14 @@ No new tests are added. Known pre-existing failures (none at packaging time) liv
 
 ## Box proof (2026-12-05, America/Regina)
 
-Host: Grok box, Node **v24.22.1**. Disposable dirs under `/workspace/replay-work/` (`/dev/vdb`, not the root filesystem). `--allow-root` was not used. Root-filesystem `--dir /tmp/...` refused as designed. Paths under `00_web` refused as designed.
+Host: Grok box, Node **v24.22.1**. Disposable dirs under `/workspace/replay-work/` (`/dev/vdb`, not the root filesystem). `--allow-root` was not used. Root-filesystem `--dir /tmp/...` refused as designed. Paths under `00_web`, `/media/chrishallberg/Storage 11`, and `xiio-bins-custod` are refused as designed.
 
 | Lane | Box result | Notes |
 |---|---|---|
 | dataforge | **green** `{"lane":"dataforge","commit":"8b245c14e8732ac9e55c314e93402cd3447850a9","node":"v24.22.1","passed":10,"failed":0,"new_failures":[]}` exit 0 | Network clone of the public xi-io-sdk pin; existing 10-test command only. |
 | switchboard-executor | **not run on box** | Script is packaged. The box can `git ls-remote` xi-io-sdk without auth, but xi-io-Switchboard, xi-io.net and xi-io-ward are private and `git fetch` prompts for credentials (`gh` is not logged in on the box). No credential was taken from Aries or Loki. |
 | connector | **not run on box** | Same private-clone limit. Not Aries-keyring-only: these tests use D1 shims, disposable keys and mkdir’d `EVIDENCE_DIR`/`CUSTODY`/`OTHERVOL`. |
-| identity-login | **not run on box** | Same private-clone limit (xi-io.net + oath/ward). **Not inherently Aries-only:** the e2e suite uses a mock Secret Service and software passkeys and does not open the real keyring. Qualification used the installed alpha.3-iba38 oath/ward payload read-only; set `XIIO_OATH_ROOT` and `XIIO_WARD_ROOT` to that payload when replaying on Aries (on the Storage 1 platter for the disposable `--dir`, never the root disk). Fallback clones of Switchboard `7bb6feaa5bb2` and Ward `260022e` plus `@simplewebauthn/server@14.1.0` are used when those env vars are unset. |
+| identity-login | **not run on box** | Same private-clone limit (xi-io.net + oath/ward). **Not inherently Aries-only:** the e2e suite uses a mock Secret Service and software passkeys and does not open the real keyring. Qualification used the installed alpha.3-iba38 oath/ward payload read-only; set `XIIO_OATH_ROOT` and `XIIO_WARD_ROOT` to that payload when replaying on Aries (disposable `--dir` on `/media/chrishallberg/Storage 22/xiio-work/<lane>`, never Storage 1, Storage 11, xiio-bins-custod, or the root disk). Fallback clones of Switchboard `7bb6feaa5bb2` and Ward `260022e` plus `@simplewebauthn/server@14.1.0` are used when those env vars are unset. |
 
 A worker with GitHub access can prove the three private lanes on the box (or on a platter path) with the same scripts. That is still packaging-only: no Loki rehearsal, no LIVE, no installs.
 

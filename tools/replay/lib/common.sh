@@ -20,9 +20,12 @@ Usage: <lane-script> --dir PATH [--allow-root]
   --allow-root    Permit PATH when it lives on the OS root filesystem.
                   Do not use this on Aries or Loki. On those hosts pass a
                   platter path instead:
-                    Aries: the NTFS volume labelled "Storage 1"
-                           (verify with: lsblk -o NAME,LABEL,FSTYPE,MOUNTPOINT)
+                    Aries: /media/chrishallberg/Storage 22/xiio-work/<lane>
+                           (Storage 22 only. Storage 1 is reserved for case
+                           custody. Storage 11 and xiio-bins-custod are refused.)
                     Loki:  /home/chrishallberg/drives/big2/xiio-work/
+                           or the fresh-install tree
+                           /home/chrishallberg/drives/big1/Xibalba-Projects/xi-io_framework_dec_05_2026/
                   Never use Loki /home/chrishallberg/drives/big2/00_web/.
 U
 }
@@ -78,13 +81,30 @@ replay_on_root_fs() {
   [ -n "$root_src" ] && [ "$root_src" = "$path_src" ]
 }
 
+# True if PATH is PREFIX or a descendant (PREFIX may contain spaces).
+replay_path_under() {
+  local path=$1 prefix=$2
+  case "$path" in
+    "$prefix"|"$prefix"/*) return 0 ;;
+  esac
+  return 1
+}
+
 replay_require_platter_dir() {
   local dir=$1
   local resolved
   resolved=$(realpath -m -- "$dir")
   case "$resolved" in
     */00_web|*/00_web/*)
-      die "refusing Loki live web root ($resolved). Use /home/chrishallberg/drives/big2/xiio-work/ instead."
+      die "refusing Loki live web root ($resolved). Use /home/chrishallberg/drives/big2/xiio-work/ or /home/chrishallberg/drives/big1/Xibalba-Projects/xi-io_framework_dec_05_2026/ instead."
+      ;;
+  esac
+  if replay_path_under "$resolved" "/media/chrishallberg/Storage 11"; then
+    die "refusing Aries Storage 11 ($resolved). Software and replay work goes on /media/chrishallberg/Storage 22/xiio-work/<lane>. Storage 1 is reserved for case custody."
+  fi
+  case "$resolved" in
+    */xiio-bins-custod|*/xiio-bins-custod/*)
+      die "refusing the xiio-bins-custod custody volume ($resolved). Software and replay work goes on /media/chrishallberg/Storage 22/xiio-work/<lane>."
       ;;
   esac
   if replay_on_root_fs "$resolved"; then
