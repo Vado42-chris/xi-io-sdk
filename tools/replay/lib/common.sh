@@ -116,6 +116,17 @@ replay_require_platter_dir() {
   fi
   mkdir -p -- "$resolved"
   REPLAY_DIR=$resolved
+  replay_redirect_temp
+}
+
+# Send tool caches and os.tmpdir() under --dir, never the OS home or /tmp root.
+replay_redirect_temp() {
+  export TMPDIR="$REPLAY_DIR/tmp"
+  export npm_config_cache="$REPLAY_DIR/cache/npm"
+  export XDG_CACHE_HOME="$REPLAY_DIR/cache/xdg"
+  export PLAYWRIGHT_BROWSERS_PATH="$REPLAY_DIR/cache/playwright"
+  export PIP_CACHE_DIR="$REPLAY_DIR/cache/pip"
+  mkdir -p -- "$TMPDIR" "$npm_config_cache" "$XDG_CACHE_HOME" "$PLAYWRIGHT_BROWSERS_PATH" "$PIP_CACHE_DIR"
 }
 
 # Shallow-fetch an exact commit into DEST. Verifies HEAD matches SHA.
@@ -165,13 +176,18 @@ replay_run_node_tests() {
 }
 
 # Parse TAP (# pass / # fail and "not ok" names) from LOG into globals.
+# REPLAY_TAP_SEEN is 1 only when a node:test summary line is present.
 replay_parse_tap() {
   local log=$1
   REPLAY_PASS=0
   REPLAY_FAIL=0
+  REPLAY_TAP_SEEN=0
   REPLAY_FAIL_NAMES=()
   if [ ! -s "$log" ]; then
     return 0
+  fi
+  if grep -qE '^# (pass|fail|tests) ' "$log"; then
+    REPLAY_TAP_SEEN=1
   fi
   # node:test prints a trailing plan summary; take the last # pass / # fail.
   local p f
@@ -208,6 +224,11 @@ fails=json.loads(sys.argv[2])
 new=[n for n in fails if n not in known]
 print(json.dumps(new, separators=(",", ":")))
 ' "$known" "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "${REPLAY_FAIL_NAMES[@]+"${REPLAY_FAIL_NAMES[@]}"}")")
+  # 0 tests, or no parseable # pass/# fail/# tests (those default to 0+0).
+  local status="OK"
+  if [ $((REPLAY_PASS + REPLAY_FAIL)) -eq 0 ]; then
+    status="UNRUN"
+  fi
   python3 -c '
 import json,sys
 out={
@@ -217,10 +238,11 @@ out={
   "passed": int(sys.argv[4]),
   "failed": int(sys.argv[5]),
   "new_failures": json.loads(sys.argv[6]),
+  "status": sys.argv[7],
 }
 print(json.dumps(out, separators=(",", ":")))
-sys.exit(1 if out["new_failures"] else 0)
-' "$lane" "$commit" "$nodever" "$REPLAY_PASS" "$REPLAY_FAIL" "$new_json"
+sys.exit(0 if out["status"]=="OK" and not out["new_failures"] else 1)
+' "$lane" "$commit" "$nodever" "$REPLAY_PASS" "$REPLAY_FAIL" "$new_json" "$status"
 }
 
 # Merge two TAP parses by summing pass/fail and concatenating fail names.

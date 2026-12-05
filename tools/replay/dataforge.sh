@@ -20,8 +20,4 @@ LOG=$REPLAY_DIR/logs/dataforge.tap
 replay_run_node_tests "$SRC" "$LOG" \
   --test packages/dataforge-schemas/test/dataforge-ingest.test.mjs
 replay_parse_tap "$LOG"
-if [ "$REPLAY_PASS" -eq 0 ] && [ "$REPLAY_FAIL" -eq 0 ] && [ "${REPLAY_NODE_EXIT:-0}" -ne 0 ]; then
-  REPLAY_FAIL=1
-  REPLAY_FAIL_NAMES+=("dataforge: node exited ${REPLAY_NODE_EXIT} with no TAP summary (see $LOG)")
-fi
 replay_emit_and_exit dataforge "$PIN_SDK" "$REPLAY_ROOT/baselines/dataforge.json"

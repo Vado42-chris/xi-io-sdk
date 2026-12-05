@@ -2,13 +2,13 @@
 
 Plain Node test commands for local workers. No AI in the loop. Packaging only: these scripts never bind a live executor, never install services, and never touch LIVE.
 
-Each script clones or fetches its pinned commit into a **caller-supplied disposable directory**, runs the existing suite, prints one JSON line `{lane, commit, node, passed, failed, new_failures[]}`, and exits `0` if there are no new failures relative to `baselines/<lane>.json`, or `1` if there are.
+Each script clones or fetches its pinned commit into a **caller-supplied disposable directory**, runs the existing suite, prints one JSON line `{lane, commit, node, passed, failed, new_failures[], status}`, and exits `0` if `status` is `OK` and there are no new failures relative to `baselines/<lane>.json`, or `1` otherwise. A run with 0 tests, or with no parseable test count, is `status: UNRUN` and exits `1` (it is not green). `tools/replay/self-test-unrun.sh` covers that case.
 
 ## Disk rule (required)
 
 `--dir PATH` is mandatory. There is no implicit `/tmp` or home default.
 
-The path must **not** be on the OS root filesystem unless you pass `--allow-root`. That flag is for the Grok box `/workspace` volume only if it were ever on `/` (it is not: `/workspace` is a separate disk). Do not use `--allow-root` on Aries or Loki.
+After `--dir` is accepted, the scripts export `TMPDIR`, `npm_config_cache`, `XDG_CACHE_HOME`, `PLAYWRIGHT_BROWSERS_PATH`, and `PIP_CACHE_DIR` to subfolders of that directory, before any clone, install, or test. The path must **not** be on the OS root filesystem unless you pass `--allow-root`. That flag is for the Grok box `/workspace` volume only if it were ever on `/` (it is not: `/workspace` is a separate disk). Do not use `--allow-root` on Aries or Loki.
 
 Recommended platter paths:
 
@@ -49,7 +49,7 @@ $scripts/identity-login.sh --dir /workspace/replay-work/identity-login
 
 On Loki, replace `--dir` with a path under `/home/chrishallberg/drives/big2/xiio-work/` or under `/home/chrishallberg/drives/big1/Xibalba-Projects/xi-io_framework_dec_05_2026/`. On Aries, use `/media/chrishallberg/Storage 22/xiio-work/<lane>` (never Storage 1, Storage 11, or xiio-bins-custod).
 
-The JSON line is on stdout; progress and git/npm noise is on stderr. A worker should treat exit `0` plus `"new_failures":[]` as green and only escalate when exit is `1`.
+The JSON line is on stdout; progress and git/npm noise is on stderr. A worker should treat exit `0` plus `"status":"OK"` and `"new_failures":[]` as green, and escalate on exit `1` (including `UNRUN`).
 
 ## Lanes and pins
 
