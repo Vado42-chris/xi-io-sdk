@@ -23,7 +23,7 @@ function refs(value, field) {
   if (!Array.isArray(value)) throw new TypeError(`${field} must be an array`);
   return [...new Set(value.map(item => text(item, field)))].sort();
 }
-function bound(value) { return value && !/^(UNKNOWN|UNBOUND|PENDING)$/i.test(value); }
+function bound(value) { return value && !/^(UNKNOWN|UNBOUND|PENDING|N\/A_PROVIDER)/i.test(value); }
 function normalizeObservation(value = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { state:'UNKNOWN', declared_state:'UNKNOWN', verified:false, proof_ref:null, blocker:'OBSERVATION_NOT_SUPPLIED' };
   const declared = INPUT_STATES.has(value.state) ? value.state : 'UNKNOWN';
