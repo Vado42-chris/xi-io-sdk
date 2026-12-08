@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readNativeRunnerSurfaces } from '../src/recovery/native-runner-readback.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -599,6 +600,7 @@ function runnerStatus() {
   const state=listenerCount>0?'PASS':services.length>0?'PARTIAL':'TRUE_WAIT';
   return {
     schema:'xiio.cli.runner-status/v1',
+    runner_kind:'GITHUB_ACTIONS',
     state,
     listener_count:listenerCount,
     services:services.map(({scope,unit,state:service_state})=>({scope,unit,state:service_state})),
@@ -792,11 +794,13 @@ function remoteDesktopStatus(){
 
 async function statusSnapshot() {
   const sdkRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-  const [rawMap,rawHex,rawStudio,rawInbox]=await Promise.all([
+  const {localRuntimeStatus}=await import('./xi-local-agent.mjs');
+  const [rawMap,rawHex,rawStudio,rawInbox,localRuntime]=await Promise.all([
     compileLocalCompass({sdkRoot}),
     productRuntime('hex','status'),
     productRuntime('studio','status'),
     productRuntime('inbox','status'),
+    localRuntimeStatus(),
   ]);
   // Keep v1 diagnostic field locations for existing readers. Their historical
   // evidence is never an active native capability, required provider, or fallback.
@@ -838,6 +842,13 @@ async function statusSnapshot() {
     invoked_as:invokedAs,
     sdk_version:SDK_VERSION,
     sdk_root:sdkRoot,
+    native_runner:readNativeRunnerSurfaces(),
+    local_worker:{
+      ack_admission:localRuntime.ack_admission,
+      ollama_state:localRuntime.ollama_state,
+      ollama_first_red:localRuntime.ollama_first_red,
+      automatic_cloud_fallback:false,
+    },
     xi:{
       source_generation:map?.roots?.sdk?.selected?.generation || map?.roots?.sdk?.selected?.sha || null,
       framework_generation:map?.roots?.framework?.selected?.generation || map?.roots?.framework?.selected?.sha || null,
@@ -1000,6 +1011,8 @@ async function doctor() {
     model:runtime.model,
     ollama_endpoint:runtime.ollama_endpoint,
     ollama_state:runtime.ollama_state,
+    ollama_first_red:runtime.ollama_first_red,
+    ack_admission:runtime.ack_admission,
     execution:runtime.execution,
     runner,
     compass:compassState,
@@ -1950,7 +1963,11 @@ try {
     if(sub==='catalog'){
       writeOutput(rotflOrderCatalog(), flags.out);
     } else if(sub==='status'){
-      writeOutput(readRotflOrderRuntime({state_path:flags.state}), flags.out);
+      const state_path=flags.state;
+      const current_source_generation=resolveSdkGeneration();
+      const runtime=readRotflOrderRuntime({state_path});
+      const admission=requireRotflMutationAdmission({state_path,current_source_generation});
+      writeOutput({...runtime,mutation_admitted:admission.admitted,admission}, flags.out);
     } else if(sub==='init'){
       const input=readJson(flags.input,'--input');
       writeOutput(initializeRotflOrderRuntime({
