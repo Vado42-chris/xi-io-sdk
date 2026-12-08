@@ -41,16 +41,15 @@ export function bindRuntimeSnapshotCurrentness({
   ) {
     throw new Error('RUNTIME_SNAPSHOT_NOT_CURRENT');
   }
-  const dispatchable =
-    Array.isArray(snapshot.workers) &&
-    snapshot.workers.some(
-      (row) =>
-        row?.agent_id === agent &&
-        row.assignment?.assignment_ref === assignment &&
-        row.assignment?.source_generation === generation &&
-        row.canDispatch === true,
-    );
-  if (!dispatchable) throw new Error('RUNTIME_ASSIGNMENT_NOT_DISPATCHABLE');
+  const workers = Array.isArray(snapshot.workers) ? snapshot.workers : [];
+  const matches = workers.filter(
+    (row) => row?.agent_id === agent && row.assignment?.assignment_ref === assignment,
+  );
+  if (matches.length > 1) throw new Error('RUNTIME_ASSIGNMENT_AMBIGUOUS');
+  const [match] = matches;
+  if (match?.canDispatch !== true || match.assignment.source_generation !== generation) {
+    throw new Error('RUNTIME_ASSIGNMENT_NOT_DISPATCHABLE');
+  }
 
   const project_id = String(snapshot.project_id || body.project_id || '').trim();
   if (!project_id) throw new Error('RUNTIME_SNAPSHOT_PROJECT_ID_REQUIRED');

@@ -158,6 +158,7 @@ export function localToolCatalog() {
 
 export async function localRuntimeStatus() {
   let ollamaState='UNREACHABLE';
+  let ollamaFirstRed=null;
   let availableModels=[];
   try {
     const res=await fetch(ollamaEndpoint('/api/tags'),{redirect:'error',signal:AbortSignal.timeout(1500)});
@@ -165,16 +166,35 @@ export async function localRuntimeStatus() {
       const body=await res.json();
       availableModels=(body.models||[]).map((row)=>row?.name).filter(Boolean);
       ollamaState=availableModels.includes(model)?'READY_MODEL_PRESENT':'READY_MODEL_NOT_LISTED';
-    } else ollamaState='HTTP_'+res.status;
+    } else {
+      ollamaState='HTTP_'+res.status;
+      ollamaFirstRed='OLLAMA_HTTP_ERROR';
+    }
   } catch(error) {
-    ollamaState=error?.message==='OLLAMA_DEPLOYMENT_INVALID'?'DEPLOYMENT_INVALID':'UNREACHABLE';
+    const code=error?.cause?.code ?? error?.code;
+    if (error?.message==='OLLAMA_DEPLOYMENT_INVALID') {
+      ollamaState='DEPLOYMENT_INVALID';
+      ollamaFirstRed='OLLAMA_DEPLOYMENT_INVALID';
+    } else if (code==='EPERM' || code==='EACCES') {
+      ollamaFirstRed='OLLAMA_LOOPBACK_PERMISSION_DENIED';
+    } else if (code==='ECONNREFUSED') {
+      ollamaFirstRed='OLLAMA_CONNECTION_REFUSED';
+    } else if (error?.name==='TimeoutError' || code==='ETIMEDOUT') {
+      ollamaFirstRed='OLLAMA_CONNECTION_TIMEOUT';
+    } else {
+      ollamaFirstRed='OLLAMA_UNREACHABLE';
+    }
   }
+  if (ollamaState==='READY_MODEL_NOT_LISTED') ollamaFirstRed='OLLAMA_MODEL_NOT_LISTED';
+  const admission=requireRotflMutationAdmission({ current_source_generation:sdkSourceGeneration() });
   return {
     schema:'xiio.cli.local-runtime-status/v1',
     cwd,
     model,
     ollama_endpoint:ollama,
     ollama_state:ollamaState,
+    ollama_first_red:ollamaFirstRed,
+    ack_admission:admission,
     model_present:availableModels.includes(model),
     available_model_count:availableModels.length,
     available_models:availableModels.slice(0,100),
@@ -624,6 +644,8 @@ export async function main(){
           workspace:status.cwd,
           execution:status.execution,
           ollama_state:status.ollama_state,
+          ollama_first_red:status.ollama_first_red,
+          ack_admission:status.ack_admission,
           session:sessionFile,
           tool_count:status.tools.length,
         },null,2));

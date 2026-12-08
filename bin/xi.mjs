@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readNativeRunnerSurfaces } from '../src/recovery/native-runner-readback.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -183,7 +184,7 @@ Pure compilers:
   xi-io lesson promote --input <lesson.json> [--out <promotion.json>]
 
 Runtime recovery:
-  xi-io runner status                    Fast service/listener observation
+  xi-io runner status                    Observe GitHub Actions and native runner discovery
   xi-io runner discover                  Existing-runner discovery, no mutation
   xi-io runner diagnose                  Alias of runner discover
   xi-io runner recover [--repo owner/repo --run <id> --job <id> --head <sha>]
@@ -599,6 +600,7 @@ function runnerStatus() {
   const state=listenerCount>0?'PASS':services.length>0?'PARTIAL':'TRUE_WAIT';
   return {
     schema:'xiio.cli.runner-status/v1',
+    runner_kind:'GITHUB_ACTIONS',
     state,
     listener_count:listenerCount,
     services:services.map(({scope,unit,state:service_state})=>({scope,unit,state:service_state})),
@@ -792,11 +794,13 @@ function remoteDesktopStatus(){
 
 async function statusSnapshot() {
   const sdkRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-  const [rawMap,rawHex,rawStudio,rawInbox]=await Promise.all([
+  const {localRuntimeStatus}=await import('./xi-local-agent.mjs');
+  const [rawMap,rawHex,rawStudio,rawInbox,localRuntime]=await Promise.all([
     compileLocalCompass({sdkRoot}),
     productRuntime('hex','status'),
     productRuntime('studio','status'),
     productRuntime('inbox','status'),
+    localRuntimeStatus(),
   ]);
   // Keep v1 diagnostic field locations for existing readers. Their historical
   // evidence is never an active native capability, required provider, or fallback.
@@ -838,6 +842,13 @@ async function statusSnapshot() {
     invoked_as:invokedAs,
     sdk_version:SDK_VERSION,
     sdk_root:sdkRoot,
+    native_runner:readNativeRunnerSurfaces(),
+    local_worker:{
+      ack_admission:localRuntime.ack_admission,
+      ollama_state:localRuntime.ollama_state,
+      ollama_first_red:localRuntime.ollama_first_red,
+      automatic_cloud_fallback:false,
+    },
     xi:{
       source_generation:map?.roots?.sdk?.selected?.generation || map?.roots?.sdk?.selected?.sha || null,
       framework_generation:map?.roots?.framework?.selected?.generation || map?.roots?.framework?.selected?.sha || null,
@@ -1000,6 +1011,8 @@ async function doctor() {
     model:runtime.model,
     ollama_endpoint:runtime.ollama_endpoint,
     ollama_state:runtime.ollama_state,
+    ollama_first_red:runtime.ollama_first_red,
+    ack_admission:runtime.ack_admission,
     execution:runtime.execution,
     runner,
     compass:compassState,
@@ -1473,6 +1486,28 @@ function runCargoThroughTopology(argv=[]){
   return receipt;
 }
 
+// These fixed read-only probes must retain their own output even where
+// the executor restricts Node's subprocess pipes.
+function captureSelfTestProbe(command,args,options) {
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'xiio-cli-self-test-'));
+  const output=path.join(directory,'stdout');
+  try {
+    const fd=fs.openSync(output,'wx',0o600);
+    let result;
+    try {
+      result=spawnSync(command,args,{...options,timeout:10_000,stdio:['ignore',fd,'ignore']});
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (result.error || fs.statSync(output).size>1_048_576) {
+      return {status:null,stdout:'',code:result.error?.code || 'SELF_TEST_OUTPUT_TOO_LARGE'};
+    }
+    return {status:result.status,stdout:fs.readFileSync(output,'utf8')};
+  } finally {
+    fs.rmSync(directory,{recursive:true,force:true});
+  }
+}
+
 async function selfTest() {
   const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
   const rows=[];
@@ -1496,21 +1531,18 @@ async function selfTest() {
   add('COMMAND_REGISTRY',Array.isArray(catalog.commands)&&catalog.commands.length>0?'PASS':'FAIL',String(catalog.commands?.length||0),catalog.commands?.length?null:'COMMAND_REGISTRY_EMPTY');
   add('PRIMITIVE_REGISTRY',Array.isArray(primitiveCatalog.primitives)&&primitiveCatalog.primitives.length>0?'PASS':'FAIL',String(primitiveCatalog.primitives?.length||0),primitiveCatalog.primitives?.length?null:'PRIMITIVE_REGISTRY_EMPTY');
 
-  const guard=spawnSync(process.execPath,[fileURLToPath(import.meta.url),'chat','--once','--input','../xiio-self-test-escape'],{
+  const guard=captureSelfTestProbe(process.execPath,[fileURLToPath(import.meta.url),'chat','--once','--input','../xiio-self-test-escape'],{
     cwd:process.cwd(),
-    encoding:'utf8',
-    timeout:10_000,
-    maxBuffer:1_048_576,
     env:{...process.env,XIIO_OLLAMA_MODEL:'xiio-self-test-do-not-call'},
   });
   let guardBody=null;
   try{guardBody=JSON.parse(guard.stdout||'{}');}catch{}
-  const guardPass=guard.status!==0
+  const guardPass=Number.isInteger(guard.status) && guard.status!==0
     && guardBody?.schema==='xiio.cli.local-one-shot/v1'
     && guardBody?.status==='BLOCKED'
     && guardBody?.first_red==='PATH_DENIED'
     && guardBody?.provider_effect===false;
-  add('WORKSPACE_ESCAPE_GUARD',guardPass?'PASS':'FAIL',guardPass?'PATH_DENIED':'UNEXPECTED',guardPass?null:'PATH_GUARD_NOT_PROVEN');
+  add('WORKSPACE_ESCAPE_GUARD',guardPass?'PASS':'FAIL',guardPass?'PATH_DENIED':guard.code||'UNEXPECTED',guardPass?null:'PATH_GUARD_NOT_PROVEN');
 
   const home=os.homedir();
   const binPath=path.join(home,'.local','bin','xi-io');
@@ -1520,13 +1552,12 @@ async function selfTest() {
     let pointer='';
     try{pointer=fs.readFileSync(rootFile,'utf8').trim();}catch{}
     add('INSTALL_POINTER',pointer===root?'PASS':'FAIL',pointer===root?'CURRENT_ROOT':'DIFFERENT_ROOT',pointer===root?null:'INSTALL_POINTER_DRIFT');
-    const wrapper=spawnSync(binPath,['registry','ack'],{
+    const wrapper=captureSelfTestProbe(binPath,['registry','ack'],{
       cwd:os.tmpdir(),
-      encoding:'utf8',
-      timeout:10_000,
       env:{...process.env,HOME:home},
     });
-    add('INSTALLED_WRAPPER',wrapper.status===0&&/ACK command registry/.test(wrapper.stdout)?'PASS':'FAIL',String(wrapper.status),wrapper.status===0?null:'WRAPPER_EXEC_FAILED');
+    const wrapperPass=wrapper.status===0&&/ACK command registry/.test(wrapper.stdout);
+    add('INSTALLED_WRAPPER',wrapperPass?'PASS':'FAIL',wrapper.code||String(wrapper.status),wrapperPass?null:'WRAPPER_EXEC_FAILED');
   } else {
     add('INSTALL_POINTER','WAIT','NOT_INSTALLED','RUN_XI_IO_INSTALL');
     add('INSTALLED_WRAPPER','WAIT','NOT_INSTALLED','RUN_XI_IO_INSTALL');
@@ -1777,7 +1808,7 @@ if (
 } else if (top === 'runner') {
   const action=process.argv[3] || 'status';
   if (action === 'status') {
-    process.stdout.write(JSON.stringify(runnerStatus(),null,2)+'\n');
+    process.stdout.write(JSON.stringify({ ...runnerStatus(), native_runner:readNativeRunnerSurfaces() },null,2)+'\n');
   } else if (action === 'discover' || action === 'diagnose') {
     const result=recoverAriesRunner({execute:false});
     process.stdout.write(JSON.stringify(result,null,2)+'\n');
@@ -1950,7 +1981,11 @@ try {
     if(sub==='catalog'){
       writeOutput(rotflOrderCatalog(), flags.out);
     } else if(sub==='status'){
-      writeOutput(readRotflOrderRuntime({state_path:flags.state}), flags.out);
+      const state_path=flags.state;
+      const current_source_generation=resolveSdkGeneration();
+      const runtime=readRotflOrderRuntime({state_path});
+      const admission=requireRotflMutationAdmission({state_path,current_source_generation});
+      writeOutput({...runtime,mutation_admitted:admission.admitted,admission}, flags.out);
     } else if(sub==='init'){
       const input=readJson(flags.input,'--input');
       writeOutput(initializeRotflOrderRuntime({
