@@ -321,7 +321,7 @@ async function readWorkspaceGit(a={}) {
       env:{...process.env,GIT_OPTIONAL_LOCKS:'0'},
       stdio:['ignore','pipe','pipe'],
     });
-    let stdout='';let stderr='';
+    let stdout='';let stderr='';let truncated=false;
     const timer=setTimeout(()=>child.kill('SIGTERM'),15000);
     const add=(key,chunk)=>{
       const text=chunk.toString();
@@ -337,6 +337,7 @@ async function readWorkspaceGit(a={}) {
         ok:code===0,
         operation,
         exit_code:code,
+        truncated,
         stdout:stdout.slice(0,524288),
         stderr:stderr.slice(0,131072),
         provider_effect:false,
@@ -408,12 +409,17 @@ async function runXiioCliCommand(a={}) {
       env:process.env,
       stdio:['pipe','pipe','pipe'],
     });
-    let stdout='';let stderr='';
+    let stdout='';let stderr='';let truncated=false;
     const timer=setTimeout(()=>child.kill('SIGTERM'),120000);
     const add=(key,chunk)=>{
       const text=chunk.toString();
-      if(key==='stdout' && Buffer.byteLength(stdout)<1_048_576) stdout+=text;
-      if(key==='stderr' && Buffer.byteLength(stderr)<262144) stderr+=text;
+      if(key==='stdout'){
+        if(Buffer.byteLength(stdout)+chunk.length>1_048_576)truncated=true;
+        if(Buffer.byteLength(stdout)<1_048_576)stdout+=text;
+      } else {
+        if(Buffer.byteLength(stderr)+chunk.length>262144)truncated=true;
+        if(Buffer.byteLength(stderr)<262144)stderr+=text;
+      }
     };
     child.stdout.on('data',(chunk)=>add('stdout',chunk));
     child.stderr.on('data',(chunk)=>add('stderr',chunk));
@@ -423,6 +429,7 @@ async function runXiioCliCommand(a={}) {
       resolveRun({
         ok:code===0,
         exit_code:code,
+        truncated,
         stdout:stdout.slice(0,1_048_576),
         stderr:stderr.slice(0,262144),
         provider_effect:false,
@@ -474,12 +481,15 @@ function realizationCorrection(realization) {
   };
 }
 
-async function chat(messages,{signal}={}){
+async function chat(messages,{signal,requiredTool,requiredArgs,onVerifiedTool}={}){
   const observedToolCalls=[];
+  let requiredToolSucceeded=false;
+  let requiredAttempts=0;
+  const turnTools=requiredTool ? tools.filter(entry=>entry.function.name===requiredTool) : tools;
   for(let spin=0;spin<6;spin++){
     if(signal?.aborted) throw new Error('TURN_ABORTED');
     const bound=signal?AbortSignal.any([signal,AbortSignal.timeout(300000)]):AbortSignal.timeout(300000);
-    const res=await fetch(ollamaEndpoint('/api/chat'),{redirect:'error',method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model,messages,tools,stream:false}),signal:bound});
+    const res=await fetch(ollamaEndpoint('/api/chat'),{redirect:'error',method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model,messages,tools:turnTools,stream:false}),signal:bound});
     if(!res.ok) throw new Error('OLLAMA_HTTP_'+res.status);
     const body=await res.json(), msg=body.message||{}; messages.push(msg);
     if(!msg.tool_calls?.length) {
@@ -490,7 +500,10 @@ async function chat(messages,{signal}={}){
         workspacePathMode:'RELATIVE_ONLY',
         issuedPolicyReasons:[],
       });
-      if(realization.pass) return msg.content||'';
+      if(realization.pass) {
+        if(requiredTool && (!requiredToolSucceeded || requiredAttempts!==1)) throw new Error('REQUIRED_TOOL_RESULT_MISSING:'+requiredTool);
+        return msg.content||'';
+      }
       messages.push(realizationCorrection(realization));
       continue;
     }
@@ -498,7 +511,20 @@ async function chat(messages,{signal}={}){
       const name=String(call.function?.name||'').trim();
       if(name) observedToolCalls.push(name);
       let content;
-      try{content=JSON.stringify(await tool(name,call.function?.arguments));}
+      try{
+        if(requiredTool && name!==requiredTool)throw new Error('TOOL_OUTSIDE_REQUIRED_SCOPE');
+        const args=call.function?.arguments;
+        if(requiredArgs && (JSON.stringify(validateXiioCliArgs(args?.args))!==JSON.stringify(requiredArgs) || args?.stdin_text)){
+          throw new Error('REQUIRED_COMMAND_ARGUMENTS_MISMATCH');
+        }
+        if(name===requiredTool)requiredAttempts++;
+        const result=await tool(name,args);
+        if(name===requiredTool && result?.ok===true && result.truncated!==true){
+          requiredToolSucceeded=true;
+          onVerifiedTool?.(result);
+        }
+        content=JSON.stringify(result);
+      }
       catch(e){content=JSON.stringify({ok:false,state:'BLOCKED',reason:e.message});}
       messages.push({role:'tool',content});
     }
@@ -524,9 +550,33 @@ function systemMessage() {
 
 async function runOneShot(messages) {
   try {
+    const requiredTool=argValue('--require-tool');
+    if(process.argv.includes('--require-tool') && !toolNames.includes(requiredTool)) throw new Error('REQUIRED_TOOL_UNKNOWN');
+    let requiredArgs;
+    if(requiredTool==='run_xiio_cli_command'){
+      try{
+        requiredArgs=validateXiioCliArgs(JSON.parse(argValue('--require-tool-args') ?? 'null'));
+      }catch{
+        throw new Error('REQUIRED_TOOL_ARGUMENTS_INVALID');
+      }
+    } else if(process.argv.includes('--require-tool-args')){
+      throw new Error('REQUIRED_TOOL_ARGUMENTS_INVALID');
+    }
     const input = await readOneShotInput();
     messages.push({role:'user',content:input});
-    const content = await chat(messages);
+    let verifiedProjection;
+    const content = await chat(messages,{requiredTool,requiredArgs,onVerifiedTool(result){
+      if(requiredTool!=='run_xiio_cli_command')return;
+      let value;
+      try{value=JSON.parse(result.stdout);}catch{return;}
+      if(value?.schema==='xiio.sdk.work-egress-projection/v2' && Array.isArray(value.projections)){
+        verifiedProjection={
+          schema:value.schema,
+          disposition:value.disposition,
+          count:value.projections.length,
+        };
+      }
+    }});
     await save(messages.filter(m=>m.role!=='system'));
     process.stdout.write(JSON.stringify({
       schema:'xiio.cli.local-one-shot/v1',
@@ -535,6 +585,8 @@ async function runOneShot(messages) {
       workspace_ref:`sha256:${workspaceId}`,
       execution:execute?'BOUNDED':'PREVIEW',
       result:content,
+      ...(requiredTool?{verified_tool:requiredTool}:{}),
+      ...(verifiedProjection?{verified_projection:verifiedProjection}:{}),
       provider_effect:false,
       automatic_cloud_fallback:false,
       required_return:'RESULT -> RETURN -> APPLY_RETURN',
@@ -555,6 +607,7 @@ async function runOneShot(messages) {
 }
 
 export async function main(){
+  if(!once && (process.argv.includes('--require-tool') || process.argv.includes('--require-tool-args')))throw new Error('REQUIRED_TOOL_NEEDS_ONE_SHOT');
   let messages=await load();
   messages.unshift(systemMessage());
   if (once) {
@@ -586,7 +639,8 @@ export async function main(){
     return;
   }
   const runtime=await localRuntimeStatus();
-  const rl=readline.createInterface({input:process.stdin,output:process.stdout});
+  const rl=readline.createInterface({input:process.stdin,output:process.stdout,prompt:'xi> '});
+  const lines=rl[Symbol.asyncIterator]();
   process.stdout.write([
     '',
     'xi-io local operator',
@@ -600,7 +654,10 @@ export async function main(){
   ].join('\n'));
   try{
     while(true){
-      const input=(await rl.question('xi> ')).trim();
+      if(process.stdin.isTTY)rl.prompt();
+      const {value,done}=await lines.next();
+      if(done)break;
+      const input=value.trim();
       if(!input)continue;
       if(input==='/exit'||input==='/quit')break;
       if(input==='/help'){printInteractiveHelp();continue;}

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { initializeRotflOrderRuntime, advanceRotflOrderRuntime } from '../src/preflight/order-runtime.mjs';
 import { validateWorkspaceCommand } from '../bin/xi-local-agent.mjs';
 import { fileURLToPath } from 'node:url';
@@ -94,13 +96,94 @@ assert.equal(bounded.value.execution,'BOUNDED');
 assert.equal(bounded.value.provider_effect,false);
 assert.equal(bounded.value.automatic_cloud_fallback,false);
 
+const unknownTool=invoke(['--once','--require-tool','unknown-tool'],{input:'synthetic'});
+assert.equal(unknownTool.code,1);
+assert.equal(unknownTool.value.first_red,'REQUIRED_TOOL_UNKNOWN');
+
+// Piped local commands must drain queued lines and exit cleanly at EOF.
+const piped=spawnSync(process.execPath,[bin,'chat'],{
+  cwd:root,
+  input:'/model\n/help\n',
+  encoding:'utf8',
+  timeout:10_000,
+  env:{...process.env,XIIO_OOR_STATE_PATH:oorState,XIIO_OLLAMA_MODEL:'validation-model-do-not-call'},
+});
+assert.equal(piped.error,undefined);
+assert.equal(piped.status,0,piped.stderr);
+assert.equal(piped.stderr,'');
+assert.match(piped.stdout,/model=validation-model-do-not-call/);
+assert.match(piped.stdout,/close xi-io/);
+
+const projectionArgs=['work','egress','--input','fixtures/cadence/surface-egress-ten.synthetic.json'];
+let issueToolCall=false;
+let wrongCommand=false;
+let toolResult;
+const ollama=createServer(async(req,res)=>{
+  try {
+    let body='';
+    for await(const chunk of req)body+=chunk;
+    const {messages,tools}=JSON.parse(body);
+    assert.deepEqual(tools.map(entry=>entry.function.name),['run_xiio_cli_command']);
+    const currentTurn=messages.slice(messages.findLastIndex(message=>message.role==='user'));
+    const output=currentTurn.findLast(message=>message.role==='tool');
+    if(output)toolResult=JSON.parse(output.content);
+    const message=issueToolCall && !output
+      ? {role:'assistant',content:'',tool_calls:[{function:{name:'run_xiio_cli_command',arguments:{
+          args:wrongCommand?['work','egress']:projectionArgs,
+        }}}]}
+      : {role:'assistant',content:'The projection count is 9.'};
+    res.writeHead(200,{'content-type':'application/json'});
+    res.end(JSON.stringify({message}));
+  } catch {
+    res.writeHead(500);
+    res.end();
+  }
+});
+ollama.listen(0,'127.0.0.1');
+await once(ollama,'listening');
+async function requireProjectionTool(){
+  const child=spawn(process.execPath,[bin,'chat','--once','--require-tool','run_xiio_cli_command','--require-tool-args',JSON.stringify(projectionArgs)],{
+    cwd:root,
+    env:{...process.env,XIIO_OOR_STATE_PATH:oorState,XDG_STATE_HOME:tmp,OLLAMA_HOST:'http://127.0.0.1:'+ollama.address().port},
+  });
+  let output='';
+  child.stdout.setEncoding('utf8').on('data',chunk=>{output+=chunk;});
+  child.stdin.end('Project synthetic Work.');
+  const [code]=await once(child,'close');
+  return {code,value:JSON.parse(output)};
+}
+try {
+  const missing=await requireProjectionTool();
+  assert.equal(missing.code,1);
+  assert.equal(missing.value.first_red,'REQUIRED_TOOL_RESULT_MISSING:run_xiio_cli_command');
+  issueToolCall=true;
+  wrongCommand=true;
+  const wrong=await requireProjectionTool();
+  assert.equal(wrong.code,1);
+  assert.equal(toolResult.reason,'REQUIRED_COMMAND_ARGUMENTS_MISMATCH');
+  wrongCommand=false;
+  toolResult=undefined;
+  const verified=await requireProjectionTool();
+  assert.equal(verified.code,0,JSON.stringify(verified.value));
+  assert.equal(verified.value.verified_tool,'run_xiio_cli_command');
+  assert.equal(JSON.parse(toolResult.stdout).projections.length,10);
+  assert.deepEqual(verified.value.verified_projection,{
+    schema:'xiio.sdk.work-egress-projection/v2',
+    disposition:'EGRESS_READBACK_SUPPLIED_UNVERIFIED',
+    count:10,
+  });
+} finally {
+  ollama.close();
+  await once(ollama,'close');
+}
 fs.rmSync(tmp,{recursive:true,force:true});
 
 console.log(JSON.stringify({
   status:'PASS',
   schema:'xiio.cli.local-one-shot/v1',
-  hostile_cases:3,
-  model_calls:0,
+  hostile_cases:6,
+  live_model_calls:0,
+  fixture_projection_verified:true,
   provider_effects:0,
   cloud_fallback:false,
   next:'QUALIFIED_HOST_RUNTIME_PROOF_WITH_LOCAL_OLLAMA'

@@ -367,7 +367,7 @@ function isDirectory(value) {
 
 async function launchLocalOperator(argv = []) {
   let workspaceArg = null;
-  const valueFlags = new Set(['--model','--input']);
+  const valueFlags = new Set(['--model','--input','--require-tool','--require-tool-args']);
   const booleanFlags = new Set(['--execute','--once']);
   for (let i=0;i<argv.length;i+=1) {
     const value=argv[i];
