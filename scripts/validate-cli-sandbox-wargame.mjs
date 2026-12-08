@@ -298,8 +298,8 @@ const latencyRows=[
   timedRun('registry_tools',['registry','tools']),
   timedRun('self_test',['self-test']),
   timedRun('runner_status',['runner','status']),
-  timedRun('runner_discover',['runner','discover']),
-  timedRun('runner_recovery_plan',['recover','aries-runner']),
+  timedRun('runner_discover',['runner','discover'],{env:{XIIO_RUNNER_SEARCH_ROOTS:outside}}),
+  timedRun('runner_recovery_plan',['recover','aries-runner'],{env:{XIIO_RUNNER_SEARCH_ROOTS:outside}}),
 ];
 assert.ok(latencyRows.every((row)=>row.ms<5000));
 // Additional non-counted invariants.

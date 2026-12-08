@@ -47,7 +47,7 @@ const runnerStatusJson=JSON.parse(runnerStatus.stdout);
 assert.equal(runnerStatusJson.schema,'xiio.cli.runner-status/v1');
 assert.equal(runnerStatusJson.provider_effect,false);
 
-const runnerDiscover=run(['runner','discover']);
+const runnerDiscover=run(['runner','discover'],{env:{XIIO_RUNNER_SEARCH_ROOTS:root}});
 assert.ok([0,2].includes(runnerDiscover.status));
 const runnerDiscoverJson=JSON.parse(runnerDiscover.stdout);
 assert.equal(runnerDiscoverJson.schema,'xiio.cli.aries-runner-recovery/v2');
