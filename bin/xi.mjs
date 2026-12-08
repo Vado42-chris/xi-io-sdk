@@ -184,7 +184,7 @@ Pure compilers:
   xi-io lesson promote --input <lesson.json> [--out <promotion.json>]
 
 Runtime recovery:
-  xi-io runner status                    Fast service/listener observation
+  xi-io runner status                    Observe GitHub Actions and native runner discovery
   xi-io runner discover                  Existing-runner discovery, no mutation
   xi-io runner diagnose                  Alias of runner discover
   xi-io runner recover [--repo owner/repo --run <id> --job <id> --head <sha>]
@@ -1790,7 +1790,7 @@ if (
 } else if (top === 'runner') {
   const action=process.argv[3] || 'status';
   if (action === 'status') {
-    process.stdout.write(JSON.stringify(runnerStatus(),null,2)+'\n');
+    process.stdout.write(JSON.stringify({ ...runnerStatus(), native_runner:readNativeRunnerSurfaces() },null,2)+'\n');
   } else if (action === 'discover' || action === 'diagnose') {
     const result=recoverAriesRunner({execute:false});
     process.stdout.write(JSON.stringify(result,null,2)+'\n');
