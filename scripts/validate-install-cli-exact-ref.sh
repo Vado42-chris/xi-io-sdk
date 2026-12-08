@@ -22,6 +22,17 @@ grep -q "^SDK_HEAD=$HEAD_SHA$" "$OUT"
 [[ -x "$HOME_DIR/.local/bin/xi-io" ]]
 [[ -x "$HOME_DIR/.local/bin/xi" ]]
 
+HOME="$HOME_DIR" XIIO_NODE="$(command -v node)" "$HOME_DIR/.local/bin/xi-io" runner status >"$TMP/runner.json"
+node --input-type=module - "$TMP/runner.json" <<'NODE'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const runner=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+assert.equal(runner.runner_kind,'GITHUB_ACTIONS');
+assert.ok(runner.native_runner.native_services.length>0);
+assert.equal(runner.native_runner.assignment_discovery.current_assignment_verified,false);
+assert.equal(runner.native_runner.authority_granted,false);
+NODE
+
 set +e
 HOME="$HOME_DIR" XIIO_NODE="$(command -v node)" "$HOME_DIR/.local/bin/xi-io" status --json >"$TMP/io.json"
 IO_RC=$?

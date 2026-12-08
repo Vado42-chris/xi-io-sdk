@@ -1486,6 +1486,28 @@ function runCargoThroughTopology(argv=[]){
   return receipt;
 }
 
+// These fixed read-only probes must retain their own output even where
+// the executor restricts Node's subprocess pipes.
+function captureSelfTestProbe(command,args,options) {
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'xiio-cli-self-test-'));
+  const output=path.join(directory,'stdout');
+  try {
+    const fd=fs.openSync(output,'wx',0o600);
+    let result;
+    try {
+      result=spawnSync(command,args,{...options,timeout:10_000,stdio:['ignore',fd,'ignore']});
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (result.error || fs.statSync(output).size>1_048_576) {
+      return {status:null,stdout:'',code:result.error?.code || 'SELF_TEST_OUTPUT_TOO_LARGE'};
+    }
+    return {status:result.status,stdout:fs.readFileSync(output,'utf8')};
+  } finally {
+    fs.rmSync(directory,{recursive:true,force:true});
+  }
+}
+
 async function selfTest() {
   const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
   const rows=[];
@@ -1509,21 +1531,18 @@ async function selfTest() {
   add('COMMAND_REGISTRY',Array.isArray(catalog.commands)&&catalog.commands.length>0?'PASS':'FAIL',String(catalog.commands?.length||0),catalog.commands?.length?null:'COMMAND_REGISTRY_EMPTY');
   add('PRIMITIVE_REGISTRY',Array.isArray(primitiveCatalog.primitives)&&primitiveCatalog.primitives.length>0?'PASS':'FAIL',String(primitiveCatalog.primitives?.length||0),primitiveCatalog.primitives?.length?null:'PRIMITIVE_REGISTRY_EMPTY');
 
-  const guard=spawnSync(process.execPath,[fileURLToPath(import.meta.url),'chat','--once','--input','../xiio-self-test-escape'],{
+  const guard=captureSelfTestProbe(process.execPath,[fileURLToPath(import.meta.url),'chat','--once','--input','../xiio-self-test-escape'],{
     cwd:process.cwd(),
-    encoding:'utf8',
-    timeout:10_000,
-    maxBuffer:1_048_576,
     env:{...process.env,XIIO_OLLAMA_MODEL:'xiio-self-test-do-not-call'},
   });
   let guardBody=null;
   try{guardBody=JSON.parse(guard.stdout||'{}');}catch{}
-  const guardPass=guard.status!==0
+  const guardPass=Number.isInteger(guard.status) && guard.status!==0
     && guardBody?.schema==='xiio.cli.local-one-shot/v1'
     && guardBody?.status==='BLOCKED'
     && guardBody?.first_red==='PATH_DENIED'
     && guardBody?.provider_effect===false;
-  add('WORKSPACE_ESCAPE_GUARD',guardPass?'PASS':'FAIL',guardPass?'PATH_DENIED':'UNEXPECTED',guardPass?null:'PATH_GUARD_NOT_PROVEN');
+  add('WORKSPACE_ESCAPE_GUARD',guardPass?'PASS':'FAIL',guardPass?'PATH_DENIED':guard.code||'UNEXPECTED',guardPass?null:'PATH_GUARD_NOT_PROVEN');
 
   const home=os.homedir();
   const binPath=path.join(home,'.local','bin','xi-io');
@@ -1533,13 +1552,12 @@ async function selfTest() {
     let pointer='';
     try{pointer=fs.readFileSync(rootFile,'utf8').trim();}catch{}
     add('INSTALL_POINTER',pointer===root?'PASS':'FAIL',pointer===root?'CURRENT_ROOT':'DIFFERENT_ROOT',pointer===root?null:'INSTALL_POINTER_DRIFT');
-    const wrapper=spawnSync(binPath,['registry','ack'],{
+    const wrapper=captureSelfTestProbe(binPath,['registry','ack'],{
       cwd:os.tmpdir(),
-      encoding:'utf8',
-      timeout:10_000,
       env:{...process.env,HOME:home},
     });
-    add('INSTALLED_WRAPPER',wrapper.status===0&&/ACK command registry/.test(wrapper.stdout)?'PASS':'FAIL',String(wrapper.status),wrapper.status===0?null:'WRAPPER_EXEC_FAILED');
+    const wrapperPass=wrapper.status===0&&/ACK command registry/.test(wrapper.stdout);
+    add('INSTALLED_WRAPPER',wrapperPass?'PASS':'FAIL',wrapper.code||String(wrapper.status),wrapperPass?null:'WRAPPER_EXEC_FAILED');
   } else {
     add('INSTALL_POINTER','WAIT','NOT_INSTALLED','RUN_XI_IO_INSTALL');
     add('INSTALLED_WRAPPER','WAIT','NOT_INSTALLED','RUN_XI_IO_INSTALL');
