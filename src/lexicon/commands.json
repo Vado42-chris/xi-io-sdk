@@ -330,6 +330,18 @@
       "hashtags": [],
       "purpose": "Compute one existing public SDK export from bounded JSON stdin without provider effects.",
       "effect": "PROJECTION_ONLY"
+    },
+    {
+      "id": "dataforge.reopen",
+      "cli": "xi dataforge reopen",
+      "aliases": [],
+      "hashtags": [
+        "#dataforge",
+        "#structured-record",
+        "#readback"
+      ],
+      "purpose": "Request one exact DataForge record using an installed first-party headless session and fresh Ward admission. Never copy native browser session.",
+      "effect": "READ_ONLY_REQUEST"
     }
   ],
   "hard": [
