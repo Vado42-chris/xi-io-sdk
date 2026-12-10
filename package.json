@@ -127,7 +127,9 @@
     "./install/consumer-ownership": "./src/install/installed-consumer-ownership.mjs",
     "./interaction/agent-modes": "./src/interaction/agent-modes.mjs",
     "./identity/account-binding": "./src/identity/account-binding.mjs",
-    "./worker/execution-route": "./src/worker/execution-route.mjs"
+    "./worker/execution-route": "./src/worker/execution-route.mjs",
+    "./dataforge/authorized-record-read-client": "./src/dataforge/authorized-record-read-client.mjs",
+    "./dataforge/installed-headless-reader": "./src/dataforge/installed-headless-reader.mjs"
   },
   "scripts": {
     "check:onboarding-current": "node --test scripts/validate-onboarding-current.mjs test/oath-ward-context.test.mjs",
