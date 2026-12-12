@@ -21,7 +21,7 @@ NEW_AGENT_SHA = 'ddac4b56cedeaf44d9d9886acc2166e5a3dfdeceb0b4aa2420cb693f5895b8e
 OLD_SELECTOR_SHA = '3a21238f6af601e496a3f9be0b95498542ea14b05787ba2de6009c285949b7ad'
 SOURCE_COMMIT = '4096cf5ace601ff3fd2741100cd55ba3084ed4d0'
 SOURCE_PATH = 'review/aries-63207a65f03e/xi-local-agent.aries-display-review.mjs'
-NEW = f'{OLD}-display-ddac4b56'
+NEW = '4096cf5ace60-aries-ddac4b56cede'
 BASE = Path.home() / '.local/share/xi-io/cli'
 STATE = Path.home() / '.local/state/xi-io/installer'
 KERNEL = Path.home() / '.local/share/xi-io/installer-kernel-main'
@@ -84,7 +84,7 @@ def prepare(root: Path, candidate: bytes, receipt: dict, installed_root: Path, s
         selector_file.write_bytes(selector_bytes)
         selector_file.chmod(0o600)
         new_rows.append({'source':'selector/sdk.path', 'sha256':sha(selector_bytes), 'size':len(selector_bytes), 'destination_scope':'xdg_data', 'destination':'xi-io/cli/sdk.path', 'mode':'0600', 'overwrite':'backup_replace'})
-        manifest={'schema_version':'xiio-installer-product-manifest-v1','profile_id':'xiio-native-cli:aries-display-review', 'product_id':'xiio-native-cli','display_name':'XI-IO CLI Aries renderer and receipt repair','version':NEW,'channel':'rc','fixture':False,'payload':new_rows}
+        manifest={'schema_version':'xiio-installer-product-manifest-v1','profile_id':'xiio-native-cli:unified-order7', 'product_id':'xiio-native-cli','display_name':'XI-IO CLI Aries renderer and receipt repair','version':NEW,'channel':'stable','fixture':False,'payload':new_rows}
         manifest_file = root/'manifest.json'
         manifest_file.write_text(json.dumps(manifest,indent=2)+'\n')
         return manifest,manifest_file
