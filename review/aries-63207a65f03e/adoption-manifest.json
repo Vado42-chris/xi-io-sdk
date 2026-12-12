@@ -1,0 +1,43 @@
+{
+  "schema": "xiio.cli.aries-display-adoption-candidate/v1",
+  "host": "aries",
+  "installed_sdk_release": "30a757cf0561-aries-63207a65f03e",
+  "target_relative_path": "bin/xi-local-agent.mjs",
+  "predecessor_sha256": "8c64eae477db7c046a790aa3e72d1278ce43b07e6436bb9b4efb8f9f58da86d5",
+  "candidate_sha256": "ddac4b56cedeaf44d9d9886acc2166e5a3dfdeceb0b4aa2420cb693f5895b8e7",
+  "predecessor_size_bytes": 34601,
+  "candidate_size_bytes": 39368,
+  "candidate_source": "review/aries-63207a65f03e/xi-local-agent.aries-display-review.mjs",
+  "review_diff": "review/aries-63207a65f03e/xiio-aries-display-repair.patch",
+  "source_qualification": {
+    "existing_checks_reported_pass": 37,
+    "new_visibility_checks_reported_pass": 4,
+    "additional_process_checks_reported_pass": 6,
+    "preparation_checks_reported_pass": 13,
+    "scope": "off-host isolated fixtures, not physical installed readback"
+  },
+  "delivery": {
+    "publisher_registered": false,
+    "hex_admitted": false,
+    "installer_applied": false,
+    "aries_candidate_readback": false,
+    "rollback_verified": false
+  },
+  "security_requirements": [
+    "Preserve --product-tool single selector and PRODUCT_TOOL_APPROVAL_REQUIRED refusal",
+    "Preserve --execute ROTFL mutation admission",
+    "Preserve workspace path restrictions",
+    "Preserve distinct session names per selected product tool",
+    "Do not patch installed generation in place",
+    "Manage a new release with rollback and independent readback"
+  ],
+  "native_acceptance": [
+    "Resolve an approved Publisher/HEX package of the candidate, keyed by candidate_sha256",
+    "On Aries, independently verify installed predecessor_sha256",
+    "Stage new immutable release via existing XI-IO Installer, preserving rollback",
+    "Verify exact candidate_sha256 at installed new release and launcher target",
+    "Verify interactive formatted prompt, tool-call receipt and absence receipt, multiline paste and session resume",
+    "Verify preview refusal, wrong product-tool refusal and stale generation refusal",
+    "Do not credit closure before installed restart/readback"
+  ]
+}
