@@ -617,10 +617,11 @@ async function chat(messages,{signal,turnReceipts}={}){
   for(let spin=0;spin<6;spin++){
     if(signal?.aborted) throw new Error('TURN_ABORTED');
     const bound=signal?AbortSignal.any([signal,AbortSignal.timeout(300000)]):AbortSignal.timeout(300000);
-    const res=await fetch(ollamaEndpoint('/api/chat'),{redirect:'error',method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model,messages,...(noTools?{}:{tools:modelTools}),stream:false}),signal:bound});
+    const res=await fetch(ollamaEndpoint('/api/chat'),{redirect:'error',method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model,messages,tools:noTools?[]:modelTools,stream:false}),signal:bound});
     if(!res.ok) throw new Error('OLLAMA_HTTP_'+res.status);
     const body=await res.json(), msg=body.message||{}; messages.push(msg);
     if(!msg.tool_calls?.length) {
+      if(noTools) return msg.content||'';
       const realization=evaluateAgentResponseRealization({
         responseText:msg.content||'',
         observedToolCalls,
@@ -634,7 +635,13 @@ async function chat(messages,{signal,turnReceipts}={}){
     }
     // Fail closed if a provider invents a tool call despite no tools being advertised.
     // No host dispatch and no fabricated successful no-tool receipt in this case.
-    if(noTools) throw new Error('NO_TOOL_TURN_UNEXPECTED_TOOL_CALL');
+    if(noTools) {
+      for(const call of msg.tool_calls){
+        const name=String(call.function?.name||'').trim();
+        if(turnReceipts) turnReceipts.push(observeToolResult(name,JSON.stringify({ok:false,state:'BLOCKED',reason:'NO_TOOL_TURN_UNEXPECTED_TOOL_CALL',provider_effect:false})));
+      }
+      throw new Error('NO_TOOL_TURN_UNEXPECTED_TOOL_CALL');
+    }
     for(const call of msg.tool_calls){
       const name=String(call.function?.name||'').trim();
       if(name) observedToolCalls.push(name);
