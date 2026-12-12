@@ -1,0 +1,10 @@
+--- a/bin/xi.mjs
++++ b/bin/xi.mjs
+@@ -367,7 +367,7 @@
+ async function launchLocalOperator(argv = []) {
+   let workspaceArg = null;
+-  const valueFlags = new Set(['--model','--input']);
++  const valueFlags = new Set(['--model','--input','--product-tool']);
+   const booleanFlags = new Set(['--execute','--once']);
+   for (let i=0;i<argv.length;i+=1) {
+     const value=argv[i];
