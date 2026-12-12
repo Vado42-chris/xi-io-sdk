@@ -24,6 +24,8 @@ assert.equal(decide([
   {role:'assistant',content:'ok'},
   {role:'user',content:'Call read_local_runtime_status'},
 ]), false, 'no-tool opt-out must be per-turn, not sticky');
-assert.ok(source.includes('...(noTools?{}:{tools:modelTools})'), 'Ollama tools must not be advertised on an opted-out turn');
-assert.ok(source.includes("if(noTools) throw new Error('NO_TOOL_TURN_UNEXPECTED_TOOL_CALL')"), 'host must reject unexpected calls without dispatch');
-console.log('PASS: 6 no-tool regression scenarios plus request and dispatch guard presence. Integration and Aries acceptance remain open.');
+assert.ok(source.includes('tools:noTools?[]:modelTools'), 'Ollama tools must not be advertised on an opted-out turn');
+assert.ok(source.includes("if(noTools) {") && source.includes("throw new Error('NO_TOOL_TURN_UNEXPECTED_TOOL_CALL')"), 'host must reject unexpected calls without dispatch');
+assert.ok(source.includes("if(noTools) return msg.content||'';"), 'text-only reply must not enter tools-required self-correction');
+assert.ok(source.includes("turnReceipts.push(observeToolResult(name,JSON.stringify({ok:false,state:'BLOCKED',reason:'NO_TOOL_TURN_UNEXPECTED_TOOL_CALL'"), 'unexpected tool calls must leave refusal receipts');
+console.log('PASS: 6 no-tool regression scenarios plus tool-catalog, dispatch and receipt guards. Integration and Aries acceptance remain open.');
