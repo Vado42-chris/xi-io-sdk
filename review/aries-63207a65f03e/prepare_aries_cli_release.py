@@ -54,7 +54,7 @@ def prepare(root: Path, candidate: bytes, receipt: dict, installed_root: Path, s
     must(selector.get('destination') == 'xi-io/cli/sdk.path' and selector.get('action') == 'backup_replace', 'ACTIVATION_ROW_MISMATCH')
     must(selector.get('installed_sha256') == OLD_SELECTOR_SHA and selector.get('expected_sha256') == OLD_SELECTOR_SHA, 'OLD_SELECTOR_RECEIPT_DIGEST_MISMATCH')
     must(sha(safe_file(selected_path)) == OLD_SELECTOR_SHA, 'ACTIVE_SELECTOR_DRIFT')
-    must(safe_file(selected_path).decode().strip() == str(installed_root), 'ACTIVE_SELECTOR_TARGET_DRIFT')
+    must(safe_file(selected_path) == (str(installed_root)+'\n').encode('utf-8'), 'ACTIVE_SELECTOR_FORMAT_OR_TARGET_DRIFT')
     must(selector.get('installed_mode') == 0o600, 'SELECTOR_MODE_MISMATCH')
     must(len({e['destination'] for e in entries}) == 144, 'DUPLICATE_RECEIPT_DESTINATIONS')
     must(all(e.get('action') == 'create' and e.get('destination_scope') == 'xdg_data' for e in first), 'PREDECESSOR_FILE_ACTION_INVALID')
