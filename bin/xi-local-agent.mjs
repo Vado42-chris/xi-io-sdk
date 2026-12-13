@@ -72,7 +72,16 @@ function argValue(name) {
 
 export function resolveWorkspacePath(raw) { return target(raw); }
 function target(raw) {
-  if (typeof raw !== 'string' || !raw.trim() || path.isAbsolute(raw)) throw new Error('PATH_DENIED');
+  if (typeof raw !== 'string' || !raw.trim()) throw new Error('PATH_DENIED');
+  // Accept ~/ and absolute paths only when they land inside this workspace; containment below still decides.
+  let input = raw.trim();
+  if (input === '~' || input.startsWith('~/')) input = path.join(os.homedir(), input.slice(1));
+  if (path.isAbsolute(input)) {
+    const rel = path.relative(cwd, path.resolve(input));
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('PATH_DENIED');
+    input = rel;
+  }
+  raw = input;
   const parts = raw.split(/[\\/]+/);
   if (parts.includes('..') || parts.some(p => blocked.has(p) || /^\.env(?:\.|$)/i.test(p))) throw new Error('PATH_DENIED');
   const resolved = path.resolve(cwd, raw);
@@ -435,7 +444,16 @@ async function runXiioCliCommand(a={}) {
   });
 }
 
-async function tool(name,a={}) {
+// Every effect needs a human yes from an interactive terminal. No yes means a refusal, never a silent write.
+async function humanYes(ctx,text){
+  if(typeof ctx.approve!=='function') return {ok:false,state:'BLOCKED',reason:'HUMAN_APPROVAL_REQUIRED'};
+  if(!(await ctx.approve(text))) return {ok:false,state:'BLOCKED',reason:'HUMAN_DECLINED'};
+  return null;
+}
+// A refusal stops the turn. Only a refusal-free result can be reported as done.
+function isRefusal(result){return Boolean(result)&&(result.state==='BLOCKED'||result.state==='FAIL'||result.ok===false);}
+const SUCCESS_CLAIM=/\b(done|replaced|verified|updated|saved|wrote|written|completed|changed)\b/i;
+async function tool(name,a={},ctx={}) {
   if(name==='list_workspace_files') return listWorkspaceFiles(a);
   if(name==='search_workspace_text') return searchWorkspaceText(a);
   if(name==='read_workspace_text_file') return {content:await fsp.readFile(target(a.path),'utf8')};
@@ -446,12 +464,21 @@ async function tool(name,a={}) {
   if(name==='run_xiio_cli_command') return runXiioCliCommand(a);
   if(name==='edit_workspace_text_file') {
     const gate=effectGate(); if(gate) return gate;
+    const shownOld=String(a.old_text??''), shownNew=String(a.new_text??'');
+    const shown=a.operation==='create'
+      ? 'Create '+String(a.path||'?')+' with:\n+ '+shownNew.split('\n').join('\n+ ')
+      : 'Replace in '+String(a.path||'?')+':\n- '+shownOld.split('\n').join('\n- ')+'\n+ '+shownNew.split('\n').join('\n+ ');
+    const denied=await humanYes(ctx,shown); if(denied) return denied;
     const p=target(a.path), next=String(a.new_text??''); if(Buffer.byteLength(next)>262144) throw new Error('EDIT_TOO_LARGE');
     if(a.operation==='create') await fsp.writeFile(p,next,{flag:'wx'});
     else { const old=String(a.old_text??''), cur=await fsp.readFile(p,'utf8'); if(!old||cur.indexOf(old)<0||cur.indexOf(old)!==cur.lastIndexOf(old)) throw new Error('EDIT_STALE_OR_AMBIGUOUS'); await fsp.writeFile(p,cur.replace(old,next)); }
     return {ok:true,path:a.path,readback:(await fsp.readFile(p,'utf8')).length};
   }
-  if(name==='run_workspace_command') return run(a.command,a.args||[]);
+  if(name==='run_workspace_command') {
+    const gate=effectGate(); if(gate) return gate;
+    const denied=await humanYes(ctx,'Run '+[String(a.command||'?'),...(a.args||[])].join(' ')+' in the workspace sandbox.'); if(denied) return denied;
+    return run(a.command,a.args||[]);
+  }
   throw new Error('TOOL_DENIED');
 }
 
@@ -476,8 +503,8 @@ function realizationCorrection(realization) {
   };
 }
 
-async function chat(messages,{signal}={}){
-  const observedToolCalls=[];
+export async function chat(messages,{signal,approve}={}){
+  const observedToolCalls=[];const receipts=[];let repairs=0;
   for(let spin=0;spin<6;spin++){
     if(signal?.aborted) throw new Error('TURN_ABORTED');
     const bound=signal?AbortSignal.any([signal,AbortSignal.timeout(300000)]):AbortSignal.timeout(300000);
@@ -485,6 +512,13 @@ async function chat(messages,{signal}={}){
     if(!res.ok) throw new Error('OLLAMA_HTTP_'+res.status);
     const body=await res.json(), msg=body.message||{}; messages.push(msg);
     if(!msg.tool_calls?.length) {
+      if(receipts.length===0 && SUCCESS_CLAIM.test(msg.content||'')) {
+        return 'Not done: the model claimed a change, but no successful change was observed this turn.';
+      }
+      if(receipts.length>0) {
+        const r=receipts.at(-1);
+        return `Done. ${r.path} was written and read back (${r.readback} characters).`;
+      }
       const realization=evaluateAgentResponseRealization({
         responseText:msg.content||'',
         observedToolCalls,
@@ -493,16 +527,23 @@ async function chat(messages,{signal}={}){
         issuedPolicyReasons:[],
       });
       if(realization.pass) return msg.content||'';
+      if(++repairs>2) return 'Stopped: the model did not give an acceptable answer. Nothing was claimed.';
       messages.push(realizationCorrection(realization));
       continue;
     }
     for(const call of msg.tool_calls){
       const name=String(call.function?.name||'').trim();
       if(name) observedToolCalls.push(name);
-      let content;
-      try{content=JSON.stringify(await tool(name,call.function?.arguments));}
-      catch(e){content=JSON.stringify({ok:false,state:'BLOCKED',reason:e.message});}
-      messages.push({role:'tool',content});
+      let result;
+      try{result=await tool(name,call.function?.arguments,{approve});}
+      catch(e){result={ok:false,state:'BLOCKED',reason:e.message};}
+      if(isRefusal(result)) {
+        // The refusal ends the turn: no further model prose, no retry, no invented follow-up.
+        const why=[result.reason||result.state||'FAILED',result.first_red].filter(Boolean).join(': ');
+        return `Stopped: ${name} was refused (${why}). Nothing was changed by this turn.`;
+      }
+      if(name==='edit_workspace_text_file'&&result?.ok===true) receipts.push({path:String(call.function?.arguments?.path||''),readback:result.readback});
+      messages.push({role:'tool',content:JSON.stringify(result)});
     }
   }
   throw new Error('REALIZATION_OR_TOOL_SPIN_LIMIT');
@@ -593,11 +634,11 @@ export async function main(){
   const turnReader=createInteractiveTurnReader(rl,{rawInputStream:rawInput});
   process.stdout.write([
     '',
-    'xi-io local operator',
+    'xi-io SDK local operator (runtime: xi-io SDK, not xi-io-cli)',
     `Workspace: ${cwd}`,
     `Model: ${model}`,
     `Ollama: ${runtime.ollama_state}`,
-    `Mode: ${execute?'BOUNDED EXECUTION':'PREVIEW / READ-ONLY'}`,
+    `Mode: ${execute?'BOUNDED EXECUTION (each action needs your yes; ROTFL admission checked)':'PREVIEW / READ-ONLY'}`,
     'Prompt: xi>',
     'Type /help for commands. Use <<< then >>> to submit a multiline paste.',
     '',
@@ -653,7 +694,7 @@ export async function main(){
       }
       messages.push({role:'user',content:input});
       try{
-        console.log('\n'+await chat(messages)+'\n');
+        console.log('\n'+await chat(messages,{approve:async(text)=>{const answer=(await rl.question(text+'\nApprove this exact action? [y/N]: ')).trim().toLowerCase();return answer==='y'||answer==='yes';}})+'\n');
         await save(messages.filter(m=>m.role!=='system'));
       }catch(e){
         console.error(`\nXIIO_CLI_BLOCKED=${e.message}\n`);
