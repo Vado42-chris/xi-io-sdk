@@ -464,16 +464,38 @@ async function tool(name,a={},ctx={}) {
   if(name==='run_xiio_cli_command') return runXiioCliCommand(a);
   if(name==='edit_workspace_text_file') {
     const gate=effectGate(); if(gate) return gate;
-    const shownOld=String(a.old_text??''), shownNew=String(a.new_text??'');
-    const shown=a.operation==='create'
-      ? 'Create '+String(a.path||'?')+' with:\n+ '+shownNew.split('\n').join('\n+ ')
-      : 'Replace in '+String(a.path||'?')+':\n- '+shownOld.split('\n').join('\n- ')+'\n+ '+shownNew.split('\n').join('\n+ ');
+    const sha=(b)=>createHash('sha256').update(b).digest('hex');
+    const p=target(a.path), next=String(a.new_text??'');
+    if(Buffer.byteLength(next)>262144) throw new Error('EDIT_TOO_LARGE');
+    // Snapshot and validate BEFORE asking: the human approves an edit that can actually apply, against the snapshot shown.
+    let snapshot=null, expected, shown;
+    if(a.operation==='create') {
+      expected=Buffer.from(next,'utf8');
+      shown='Create '+String(a.path||'?')+' with:\n+ '+next.split('\n').join('\n+ ');
+    } else {
+      const old=String(a.old_text??'');
+      snapshot=await fsp.readFile(p);
+      const cur=snapshot.toString('utf8');
+      if(!old||cur.indexOf(old)<0||cur.indexOf(old)!==cur.lastIndexOf(old)) throw new Error('EDIT_STALE_OR_AMBIGUOUS');
+      const at=cur.indexOf(old);
+      // slice and concat, not String.replace: replacement text with $-patterns must be written literally.
+      expected=Buffer.from(cur.slice(0,at)+next+cur.slice(at+old.length),'utf8');
+      shown='Replace in '+String(a.path||'?')+':\n- '+old.split('\n').join('\n- ')+'\n+ '+next.split('\n').join('\n+ ');
+    }
     const denied=await humanYes(ctx,shown); if(denied) return denied;
-    const p=target(a.path), next=String(a.new_text??''); if(Buffer.byteLength(next)>262144) throw new Error('EDIT_TOO_LARGE');
-    if(a.operation==='create') await fsp.writeFile(p,next,{flag:'wx'});
-    else { const old=String(a.old_text??''), cur=await fsp.readFile(p,'utf8'); if(!old||cur.indexOf(old)<0||cur.indexOf(old)!==cur.lastIndexOf(old)) throw new Error('EDIT_STALE_OR_AMBIGUOUS'); await fsp.writeFile(p,cur.replace(old,next)); }
-    return {ok:true,path:a.path,readback:(await fsp.readFile(p,'utf8')).length};
+    // Re-check the source after approval: if it changed since the approved snapshot, refuse and write nothing.
+    if(snapshot){
+      const now=await fsp.readFile(p);
+      if(sha(now)!==sha(snapshot)) throw new Error('EDIT_STALE_SOURCE: file changed after approval; nothing was written');
+    }
+    if(a.operation==='create') await fsp.writeFile(p,expected,{flag:'wx'});
+    else await fsp.writeFile(p,expected);
+    // Reopen and compare the full bytes. Any difference fails closed: no receipt, no Done.
+    const after=await fsp.readFile(p);
+    if(!after.equals(expected)) throw new Error('EDIT_READBACK_MISMATCH: file bytes differ from the approved change');
+    return {ok:true,path:a.path,bytes:after.length,sha256_before:snapshot?sha(snapshot):null,sha256_after:sha(after),readback_matches:true};
   }
+
   if(name==='run_workspace_command') {
     const gate=effectGate(); if(gate) return gate;
     const denied=await humanYes(ctx,'Run '+[String(a.command||'?'),...(a.args||[])].join(' ')+' in the workspace sandbox.'); if(denied) return denied;
@@ -517,7 +539,7 @@ export async function chat(messages,{signal,approve}={}){
       }
       if(receipts.length>0) {
         const r=receipts.at(-1);
-        return `Done. ${r.path} was written and read back (${r.readback} characters).`;
+        return `Done. ${r.path} was written and read back byte for byte (${r.bytes} bytes, sha256 ${String(r.sha256_after).slice(0,12)}).`;
       }
       const realization=evaluateAgentResponseRealization({
         responseText:msg.content||'',
@@ -542,7 +564,7 @@ export async function chat(messages,{signal,approve}={}){
         const why=[result.reason||result.state||'FAILED',result.first_red].filter(Boolean).join(': ');
         return `Stopped: ${name} was refused (${why}). Nothing was changed by this turn.`;
       }
-      if(name==='edit_workspace_text_file'&&result?.ok===true) receipts.push({path:String(call.function?.arguments?.path||''),readback:result.readback});
+      if(name==='edit_workspace_text_file'&&result?.ok===true) receipts.push({path:String(call.function?.arguments?.path||''),bytes:result.bytes,sha256_after:result.sha256_after,readback_matches:result.readback_matches===true});
       messages.push({role:'tool',content:JSON.stringify(result)});
     }
   }

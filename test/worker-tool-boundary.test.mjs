@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -98,4 +99,51 @@ test('an unknown tool name is refused and ends the turn', async () => {
   const reply = await chat(newUser(), {});
   assert.equal(calls, 1, 'no retry after an unknown tool');
   assert.match(reply, /^Stopped: read_workspace_file was refused/);
+});
+
+test('receipt carries the sha256 of the exact bytes on disk, not a character count', async () => {
+  reset(); replies = [editCall];
+  const reply = await chat(newUser(), { approve: async () => true });
+  const onDisk = fs.readFileSync(notes);
+  assert.equal(reply, `Done. notes.txt was written and read back byte for byte (${onDisk.length} bytes, sha256 ${sha(onDisk).slice(0, 12)}).`);
+});
+
+test('replacement text containing $-patterns is written literally, as approved', async () => {
+  reset();
+  const dollar = { role: 'assistant', content: '', tool_calls: [{ function: { name: 'edit_workspace_text_file', arguments: { path: 'notes.txt', old_text: 'beta', new_text: '$& $$ $1' } } }] };
+  replies = [dollar];
+  const asked = [];
+  await chat(newUser(), { approve: async (text) => { asked.push(text); return true; } });
+  assert.equal(fs.readFileSync(notes, 'utf8'), 'alpha\n$& $$ $1\n\ngamma\n');
+  assert.match(asked[0], /\+ \$& \$\$ \$1/);
+});
+
+test('stale source: a file changed after approval is refused and nothing is written', async () => {
+  reset(); replies = [editCall];
+  const reply = await chat(newUser(), { approve: async () => { fs.writeFileSync(notes, 'changed by someone else\n'); return true; } });
+  assert.match(reply, /^Stopped: edit_workspace_text_file was refused \(EDIT_STALE_SOURCE/);
+  assert.equal(fs.readFileSync(notes, 'utf8'), 'changed by someone else\n');
+  assert.doesNotMatch(reply, /^Done/);
+});
+
+test('stale source: an old_text that no longer matches is refused before anyone is asked', async () => {
+  reset(); fs.writeFileSync(notes, 'nothing relevant here\n'); replies = [editCall];
+  const asked = [];
+  const reply = await chat(newUser(), { approve: async (t) => { asked.push(t); return true; } });
+  assert.equal(asked.length, 0, 'no approval asked for an edit that cannot apply');
+  assert.match(reply, /EDIT_STALE_OR_AMBIGUOUS/);
+  assert.equal(fs.readFileSync(notes, 'utf8'), 'nothing relevant here\n');
+});
+
+test('resulting-byte mismatch: fails closed, no Done, and the mismatch is reported', async () => {
+  reset(); replies = [editCall];
+  const realWrite = fsp.writeFile;
+  fsp.writeFile = async (p, data, opts) => realWrite.call(fsp, p, Buffer.concat([Buffer.from(data), Buffer.from('X')]), opts);
+  try {
+    const reply = await chat(newUser(), { approve: async () => true });
+    assert.match(reply, /^Stopped: edit_workspace_text_file was refused \(EDIT_READBACK_MISMATCH/);
+    assert.doesNotMatch(reply, /Done/);
+  } finally {
+    fsp.writeFile = realWrite;
+  }
 });
