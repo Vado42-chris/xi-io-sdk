@@ -11,6 +11,8 @@
     "xi-zed-mcp-products": "./bin/xi-zed-mcp-products.mjs"
   },
   "exports": {
+    "./identity/native-product-session-owner": "./src/identity/native-product-session-owner.mjs",
+    "./identity/register-native-product-session": "./src/identity/register-native-product-session.mjs",
     "./components": "./src/components/core.mjs",
     "./behavior": "./src/components/behavior.mjs",
     "./shell": "./src/components/shell.mjs",
