@@ -52,13 +52,14 @@ test('absent model setting preserves existing default without contacting a provi
 
 // The model may emit an actual native absolute path even when asked for a relative one.
 // A denied read cannot be credited as a fulfilled one-shot task.
-for(const scenario of ['exact-absolute','relative','outside','drive-relative','alternate-stream','case-alias','junction'])test(`native workspace read ${scenario}`,async()=>{
+for(const scenario of ['exact-absolute','relative','outside','missing-relative','drive-relative','alternate-stream','case-alias','junction'])test(`native workspace read ${scenario}`,async()=>{
  if(process.platform!=='win32')return;
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'xi-workspace-read-'));
  const real=path.join(root,'README.md');fs.writeFileSync(real,'# Exact heading\nmore\n');
  const outside=path.join(path.dirname(root),path.basename(root)+'-outside');fs.mkdirSync(outside);fs.writeFileSync(path.join(outside,'README.md'),'# Outside\n');
  let candidate=real;let requests=0;let observed=null;
  if(scenario==='relative')candidate='README.md';
+ if(scenario==='missing-relative')candidate='MISSING.md';
  if(scenario==='alternate-stream')candidate='README.md:foreign';
  if(scenario==='outside')candidate=path.join(outside,'README.md');
  if(scenario==='drive-relative')candidate=path.parse(real).root.slice(0,2)+'README.md';
@@ -76,9 +77,83 @@ for(const scenario of ['exact-absolute','relative','outside','drive-relative','a
  }finally{await stop(server);fs.rmSync(root,{recursive:true,force:true});fs.rmSync(outside,{recursive:true,force:true});}
 });
 
-test('explicitly requested read cannot PASS_LOCAL with no tool completion',async()=>{
+for(const prompt of ['Use the read_workspace_text_file tool to read README.md.','Read README.md and report first heading.'])test(`requested read cannot PASS_LOCAL with no tool completion: ${prompt}`,async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'xi-no-workspace-read-'));
  const server=http.createServer((req,res)=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({message:{role:'assistant',content:'# Invented heading'}}));});
- try{const result=await invoke(root,await listen(server),false,'Use the read_workspace_text_file tool to read README.md.');assert.notEqual(result.code,0);assert.equal(result.value.status,'BLOCKED');assert.equal(result.value.first_red,'LOCAL_MODEL_READ_NOT_COMPLETED');}
+ try{const result=await invoke(root,await listen(server),false,prompt);assert.notEqual(result.code,0);assert.equal(result.value.status,'BLOCKED');assert.equal(result.value.first_red,'LOCAL_MODEL_READ_NOT_COMPLETED');}
  finally{await stop(server);fs.rmSync(root,{recursive:true,force:true});}
 });
+
+test('natural file read cannot claim a different successfully read file',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'xi-wrong-workspace-read-'));fs.writeFileSync(path.join(root,'OTHER.md'),'# Other heading\n');let calls=0;
+ const server=http.createServer((req,res)=>{calls++;res.setHeader('content-type','application/json');res.end(JSON.stringify({message:calls===1?{role:'assistant',content:'',tool_calls:[{function:{name:'read_workspace_text_file',arguments:{path:'OTHER.md',line:1,limit:1}}}]}:{role:'assistant',content:'# Other heading'}}));});
+ try{const result=await invoke(root,await listen(server),false,'Read README.md and report first heading.');assert.notEqual(result.code,0);assert.equal(result.value.status,'BLOCKED');assert.equal(result.value.first_red,'LOCAL_MODEL_READ_NOT_COMPLETED');}
+ finally{await stop(server);fs.rmSync(root,{recursive:true,force:true});}
+});
+
+// Native model call regression: use a real subprocess and its selected workspace.
+// A loopback fixture supplies the observed assistant tool-call shape, not a tool result.
+for (const scenario of ['absolute-in-workspace','relative-in-workspace','absolute-outside-workspace','missing-relative']) {
+ test('SDK CLI must realize the requested file read: '+scenario, async () => {
+  const base=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'xi-sdk-read-boundary-')));
+  const root=path.join(base,'workspace');
+  fs.mkdirSync(root);
+  const text='XIIO_READ_BOUNDARY_MARKER\nsecond line\n';
+  const file=path.join(root,'README.md');
+  const outside=path.join(base,'outside.txt');
+  fs.writeFileSync(file,text);
+  fs.writeFileSync(outside,'OUTSIDE_MUST_NOT_BE_READ\n');
+  const selected={
+   'absolute-in-workspace':file,
+   'relative-in-workspace':'README.md',
+   'absolute-outside-workspace':outside,
+   'missing-relative':'missing.md',
+  }[scenario];
+  let calls=0,toolResults=[];
+  const receiver=http.createServer(async (req,res)=>{
+   try {
+    let raw='';
+    for await(const chunk of req)raw+=chunk;
+    assert.equal(req.url,'/api/chat');
+    const body=JSON.parse(raw);
+    calls++;
+    toolResults=body.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
+    res.setHeader('content-type','application/json');
+    res.setHeader('connection','close');
+    res.end(JSON.stringify({done:true,done_reason:'stop',message:calls===1?{
+     role:'assistant',content:'',tool_calls:[{function:{name:'read_workspace_text_file',arguments:{path:selected,line:1,limit:1}}}]
+    }:{role:'assistant',content:'The first line is XIIO_READ_BOUNDARY_MARKER.'}}));
+   } catch(e) {res.writeHead(500);res.end('{}');}
+  });
+  try {
+   const origin=await listen(receiver);
+   const result=await new Promise((resolve,reject)=>{
+    const child=spawn(process.execPath,[bin,'--once'],{cwd:root,env:{...process.env,XDG_STATE_HOME:path.join(base,'state'),XIIO_OLLAMA_MODEL:'receiver-test',OLLAMA_HOST:origin}});
+    let out='',err='';
+    const timer=setTimeout(()=>{child.kill();reject(Error('native subprocess timed out'));},15000);
+    child.stdout.on('data',x=>out+=x);
+    child.stderr.on('data',x=>err+=x);
+    child.on('error',e=>{clearTimeout(timer);reject(e);});
+    child.on('close',code=>{clearTimeout(timer);try{resolve({code,value:JSON.parse(out)});}catch(e){reject(Error('invalid native result '+err,{cause:e}));}});
+    child.stdin.end('Read only line 1 of the selected file using read_workspace_text_file, and report its actual contents.');
+   });
+   assert.equal(result.value.provider_effect,false);
+   assert.equal(result.value.automatic_cloud_fallback,false);
+   const permitted=scenario.endsWith('in-workspace')&&!scenario.includes('outside');
+   if(permitted){
+    assert.equal(toolResults.length,1);
+    assert.equal(toolResults[0].content,'XIIO_READ_BOUNDARY_MARKER','actual tool output, not a model claim');
+    assert.equal(toolResults[0].lines_read,1);
+    assert.equal(result.value.status,'PASS_LOCAL');
+    assert.equal(result.code,0);
+   }else{
+    assert.equal(result.value.status,'BLOCKED','a refused native read cannot certify completion');
+    assert.notEqual(result.code,0);
+    assert.ok(toolResults.every(row=>row.ok===false),'no outside content in tool results');
+    assert.ok(!JSON.stringify(toolResults).includes('OUTSIDE_MUST_NOT_BE_READ'));
+   }
+   assert.equal(fs.readFileSync(file,'utf8'),text);
+   assert.equal(fs.readFileSync(outside,'utf8'),'OUTSIDE_MUST_NOT_BE_READ\n');
+  } finally {await stop(receiver);fs.rmSync(base,{recursive:true,force:true});}
+ });
+}

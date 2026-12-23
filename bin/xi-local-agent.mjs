@@ -12,6 +12,7 @@ import { readExactBytes } from '../src/io/byte-reader.mjs';
 import { evaluateAgentResponseRealization } from '../src/evaluation/tool-verb-fidelity.mjs';
 import { startLocalAgentServer } from '../src/cli/local-agent-http.mjs';
 import {resolveSdkReceivingGeneration} from '../src/install/installer-dependency-binding-client.mjs';
+import {resolveWorkspaceArtifactIntent} from '../src/intent/workspace-artifact.mjs';
 import { requireLoopbackUrl } from '../src/mcp/stdio-tool-server.mjs';
 import { commandCatalog } from '../src/lexicon/baseline-commands.mjs';
 import { resolveLexiconCommand } from '../src/lexicon/resolve-token.mjs';
@@ -522,7 +523,17 @@ function realizationCorrection(realization) {
 async function chat(messages,{signal}={}){
   const observedToolCalls=[];
   const failedReads=new Map();
-  const requestedRead=/(?:^|\b)(?:use|call|invoke|run)\s+(?:the\s+)?read_workspace_text_file\b/i.test(String(messages.findLast(m=>m.role==='user')?.content||''));
+  const userText=String(messages.findLast(m=>m.role==='user')?.content||'');
+  const namedRead=/(?:^|\b)(?:use|call|invoke|run)\s+(?:the\s+)?read_workspace_text_file\b/i.test(userText);
+  // A bounded directly requested file read is not generic chat. Resolve the
+  // named text artifact with the incumbent intent classifier, including an
+  // unquoted simple filename such as README.md.
+  const natural=userText.match(/^\s*(?:(?:please|can you|could you|would you)\s+)*(?:read|inspect|open|show)\s+(?:the\s+file\s+)?(?:["'`]([^"'`\r\n]+)["'`]|([A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)*\.[A-Za-z0-9]{1,12}))(?=\s|[,.!?;:]|$)/i);
+  const file=natural?.[1]||natural?.[2];
+  const intent=file?resolveWorkspaceArtifactIntent('read '+JSON.stringify(file)):null;
+  const requestedPath=intent?.state==='RESOLVED'&&intent?.requested_operation==='READ_TEXT'?intent.resolved_path:null;
+  const requestedCoordinate=requestedPath?workspaceReadTarget(requestedPath):null;
+  const completedReads=new Set();
   for(let spin=0;spin<6;spin++){
     if(signal?.aborted) throw new Error('TURN_ABORTED');
     const bound=signal?AbortSignal.any([signal,AbortSignal.timeout(300000)]):AbortSignal.timeout(300000);
@@ -531,7 +542,7 @@ async function chat(messages,{signal}={}){
     const body=await res.json(), msg=body.message||{}; if(body.done_reason==='length')throw Error('LOCAL_MODEL_OUTPUT_BUDGET_EXHAUSTED'); messages.push(msg);
     if(!msg.tool_calls?.length) {
       if(failedReads.size)throw Error('LOCAL_MODEL_READ_REFUSED:'+failedReads.values().next().value);
-      if(requestedRead&&!observedToolCalls.includes('read_workspace_text_file'))throw Error('LOCAL_MODEL_READ_NOT_COMPLETED');
+      if((namedRead&&!observedToolCalls.includes('read_workspace_text_file'))||(requestedCoordinate&&!completedReads.has(requestedCoordinate)))throw Error('LOCAL_MODEL_READ_NOT_COMPLETED');
       const realization=evaluateAgentResponseRealization({
         responseText:msg.content||'',
         observedToolCalls,
@@ -552,7 +563,7 @@ async function chat(messages,{signal}={}){
       if(name==='read_workspace_text_file'){
         const key=JSON.stringify(call.function?.arguments);
         if(refused)failedReads.set(key,String(result.reason||'WORKSPACE_READ_FAILED'));
-        else failedReads.delete(key);
+        else {failedReads.delete(key);completedReads.add(workspaceReadTarget(result.path));}
       }
       if(name&&(name!=='read_workspace_text_file'||!refused))observedToolCalls.push(name);
       content=JSON.stringify(result);
