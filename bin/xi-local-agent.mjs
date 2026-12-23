@@ -143,14 +143,35 @@ const tools=[
 ];
 const toolNames=tools.map((entry)=>entry.function.name);
 const LOCAL_READ_MAX_SOURCE_BYTES=64*1024, LOCAL_READ_MAX_CONTEXT_BYTES=4096;
+// A model may emit an ordinary absolute path for an admitted read. Convert it
+// to the existing relative-only resolver only after matching the canonical
+// workspace spelling. Effect tools still use target() directly.
+function workspaceReadTarget(raw){
+ if(typeof raw!=='string'||!raw.trim()||raw.includes('\0'))throw Error('PATH_DENIED');
+ const windows=process.platform==='win32';
+ if(windows&&/^[A-Za-z]:(?:$|[^\\/])/.test(raw))throw Error('PATH_DENIED');
+ if(!path.isAbsolute(raw)){if(windows&&raw.includes(':'))throw Error('PATH_DENIED');return target(raw);}
+ const ordinary=windows?raw.replace(/\//g,'\\'):raw;
+ if(windows&&!/^[A-Za-z]:\\/.test(ordinary))throw Error('PATH_DENIED');
+ const prefix=cwd+path.sep;
+ if(!ordinary.startsWith(prefix)||path.normalize(ordinary)!==ordinary)throw Error('PATH_DENIED');
+ const relative=ordinary.slice(prefix.length);
+ if(!relative||relative.includes(':'))throw Error('PATH_DENIED');
+ const candidate=target(relative);
+ if(candidate!==ordinary)throw Error('PATH_DENIED');
+ return candidate;
+}
+
 export async function boundedWorkspaceRead(a){
  const line=a.line??1,limit=a.limit??200;
  if(!Number.isSafeInteger(line)||line<1||!Number.isSafeInteger(limit)||limit<1||limit>400)throw Error('WORKSPACE_READ_ARGUMENT_INVALID');
- const candidate=target(a.path), actual=await fsp.realpath(candidate), relative=path.relative(cwd,actual);
+ const candidate=workspaceReadTarget(a.path), actual=await fsp.realpath(candidate), relative=path.relative(cwd,actual);
+ // Reject case aliases and links/junctions, even when a resolved target remains inside the workspace.
+ if(actual!==candidate)throw Error('WORKSPACE_READ_COORDINATE_DRIFT');
  if(!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw Error('WORKSPACE_READ_SYMLINK_ESCAPE_DENIED');
  const before=await fsp.stat(actual,{bigint:true});
  if(!before.isFile()||before.size>BigInt(LOCAL_READ_MAX_SOURCE_BYTES))throw Error('WORKSPACE_READ_TARGET_TOO_LARGE_OR_NOT_FILE');
- const {bytes:buf}=readExactBytes(actual,{length:Number(before.size)});
+ const {bytes:buf}=readExactBytes(actual,{length:Number(before.size),expectedIdentity:before});
  const after=await fsp.stat(actual,{bigint:true});
  if(before.dev!==after.dev||before.ino!==after.ino||before.size!==after.size||before.mtimeNs!==after.mtimeNs||await fsp.realpath(candidate)!==actual)throw Error('WORKSPACE_READ_TARGET_CHANGED');
  const raw=new TextDecoder('utf-8',{fatal:true}).decode(buf),lines=raw.split(/\r?\n/),out=[];
@@ -500,6 +521,8 @@ function realizationCorrection(realization) {
 
 async function chat(messages,{signal}={}){
   const observedToolCalls=[];
+  const failedReads=new Map();
+  const requestedRead=/(?:^|\b)(?:use|call|invoke|run)\s+(?:the\s+)?read_workspace_text_file\b/i.test(String(messages.findLast(m=>m.role==='user')?.content||''));
   for(let spin=0;spin<6;spin++){
     if(signal?.aborted) throw new Error('TURN_ABORTED');
     const bound=signal?AbortSignal.any([signal,AbortSignal.timeout(300000)]):AbortSignal.timeout(300000);
@@ -507,6 +530,8 @@ async function chat(messages,{signal}={}){
     if(!res.ok) throw new Error('OLLAMA_HTTP_'+res.status);
     const body=await res.json(), msg=body.message||{}; if(body.done_reason==='length')throw Error('LOCAL_MODEL_OUTPUT_BUDGET_EXHAUSTED'); messages.push(msg);
     if(!msg.tool_calls?.length) {
+      if(failedReads.size)throw Error('LOCAL_MODEL_READ_REFUSED:'+failedReads.values().next().value);
+      if(requestedRead&&!observedToolCalls.includes('read_workspace_text_file'))throw Error('LOCAL_MODEL_READ_NOT_COMPLETED');
       const realization=evaluateAgentResponseRealization({
         responseText:msg.content||'',
         observedToolCalls,
@@ -520,10 +545,17 @@ async function chat(messages,{signal}={}){
     }
     for(const call of msg.tool_calls){
       const name=String(call.function?.name||'').trim();
-      if(name) observedToolCalls.push(name);
-      let content;
-      try{content=JSON.stringify(await tool(name,call.function?.arguments));}
-      catch(e){content=JSON.stringify({ok:false,state:'BLOCKED',reason:e.message});}
+      let content,result;
+      try{result=await tool(name,call.function?.arguments);}
+      catch(e){result={ok:false,state:'BLOCKED',reason:e.message};}
+      const refused=result?.ok===false||result?.state==='BLOCKED';
+      if(name==='read_workspace_text_file'){
+        const key=JSON.stringify(call.function?.arguments);
+        if(refused)failedReads.set(key,String(result.reason||'WORKSPACE_READ_FAILED'));
+        else failedReads.delete(key);
+      }
+      if(name&&(name!=='read_workspace_text_file'||!refused))observedToolCalls.push(name);
+      content=JSON.stringify(result);
       messages.push({role:'tool',content});
     }
   }

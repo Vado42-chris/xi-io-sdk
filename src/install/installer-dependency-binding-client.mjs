@@ -77,7 +77,7 @@ async function runInstallerReadOnly(args,{timeout_ms,prefix}){
     },timeout_ms);
   });
 }
-function stableProjection(value,{dependencyId,ownerRepo,generation}){
+function stableProjection(value,{dependencyId,ownerRepo,generation,windowsFixture=false}){
   const row=object(value,'INSTALLER_DEPENDENCY_RESULT_INVALID');
   if(row.schema!=='xiio.installer-dependency-binding-receipt/v1'||
      row.state!=='VERIFIED'||row.custody_verified!==true||
@@ -99,7 +99,7 @@ function stableProjection(value,{dependencyId,ownerRepo,generation}){
     if(!path.isAbsolute(target))fail('INSTALLER_DEPENDENCY_EXPORT_PATH_INVALID');
     const spec=object(exports[name],'INSTALLER_DEPENDENCY_EXPORT_METADATA_INVALID');
     if(typeof spec.sha256!=='string'||!/^[0-9a-f]{64}$/.test(spec.sha256)||
-       typeof spec.mode!=='string'||!/^0[0-7]{3}$/.test(spec.mode)||
+       typeof spec.mode!=='string'||!(windowsFixture?(spec.mode==='content'&&spec.mode_semantics==='WINDOWS_CONTENT_ONLY'):/^0[0-7]{3}$/.test(spec.mode))||
        typeof spec.destination_scope!=='string'||typeof spec.destination!=='string'){
       fail('INSTALLER_DEPENDENCY_EXPORT_METADATA_INVALID');
     }
@@ -109,6 +109,7 @@ function stableProjection(value,{dependencyId,ownerRepo,generation}){
       destination:spec.destination,
       sha256:spec.sha256,
       mode:spec.mode,
+      ...(windowsFixture?{mode_semantics:spec.mode_semantics}:{}),
     });
   }
   return Object.freeze({
@@ -372,10 +373,45 @@ function privateRegular(file,{executable=false}={}){
   return st;
 }
 
+// Windows qualification uses a bounded, exact source fixture only. This is not
+// Windows package-owner admission. The native verifier itself checks held NTFS
+// receipt identities and ACLs; Node must not infer ACLs from POSIX mode bits.
+function windowsFixtureRegular(file){
+ const st=fs.lstatSync(file);
+ if(!st.isFile()||st.isSymbolicLink()||fs.realpathSync(file)!==file)fail('SDK_LOCAL_AGENT_PRIVATE_CUSTODY_INVALID');
+ return st;
+}
+function windowsFixtureContext(home,env){
+ if(process.platform!=='win32'||env.XIIO_TEST_ONLY_NATIVE_RECEIVER!=='1')fail('SDK_LOCAL_AGENT_NATIVE_PLATFORM_UNQUALIFIED');
+ const root=env.XIIO_TEST_FIXTURE_ROOT;
+ if(typeof root!=='string'||!path.isAbsolute(root)||fs.realpathSync(root)!==root||
+    !/^xiio-sdk-native-receiving-win-[a-f0-9]+$/.test(path.basename(root))||home!==path.join(root,'home')||
+    env.LOCALAPPDATA!==path.join(home,'.local','share')||env.XDG_DATA_HOME!==env.LOCALAPPDATA||
+    env.APPDATA!==path.join(root,'config')||env.XDG_STATE_HOME!==path.join(home,'.local','state')||
+    env.XIIO_TEST_INSTALLER_PYTHONPATH!==path.join(root,'installer-source')||env.PYTHONPATH!==env.XIIO_TEST_INSTALLER_PYTHONPATH)
+   fail('SDK_LOCAL_AGENT_TEST_INSTALLER_SCOPE_INVALID');
+ return {root,dataRoot:env.LOCALAPPDATA,source:env.XIIO_TEST_INSTALLER_PYTHONPATH};
+}
+function windowsFixtureInstaller(file,home,env){
+ const {source}=windowsFixtureContext(home,env);
+ if(path.basename(file).toLowerCase()!=='python.exe')fail('SDK_LOCAL_AGENT_TEST_INSTALLER_ENTRYPOINT_INVALID');
+ const st=windowsFixtureRegular(file);
+ if(st.size<=0||st.size>64*1024*1024)fail('SDK_LOCAL_AGENT_INSTALLER_SIZE_INVALID');
+ const digest=createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+ const files=fs.readdirSync(path.join(source,'xiio_installer')).sort();
+ if(!files.length||files.length>100||files.some(name=>!/^[a-z_]+\.py$/.test(name)))fail('SDK_LOCAL_AGENT_TEST_INSTALLER_SOURCE_INVALID');
+ const hash=createHash('sha256');
+ for(const name of files){const target=path.join(source,'xiio_installer',name);windowsFixtureRegular(target);hash.update(name+'\0'+createHash('sha256').update(fs.readFileSync(target)).digest('hex')+'\0');}
+ const sourceDigest=hash.digest('hex');
+ if(!/^[0-9a-f]{64}$/.test(env.XIIO_TEST_INSTALLER_SOURCE_SHA256||'')||sourceDigest!==env.XIIO_TEST_INSTALLER_SOURCE_SHA256)fail('SDK_LOCAL_AGENT_TEST_INSTALLER_SOURCE_MISMATCH');
+ return {digest,dev:st.dev,ino:st.ino,size:st.size,provenance:'TEST_ONLY_NATIVE_WINDOWS_INSTALLER_SOURCE_FIXTURE',fixture:true,windowsFixture:true,sourceDigest};
+}
+
 // Explicit profile-selected Installer only. Production Linux currently uses the
 // actual root-owned Installer kernel Debian package. Test-only native fixture
 // wrappers are separated from production and never establish release authority.
 function inspectInstallerExecutable(file,{home,env}){
+  if(process.platform==='win32')return windowsFixtureInstaller(file,home,env);
   const st=privateRegular(file,{executable:true});
   if(st.size<=0||st.size>64*1024*1024)fail('SDK_LOCAL_AGENT_INSTALLER_SIZE_INVALID');
   const digest=createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -444,21 +480,42 @@ export function assertSdkInstallReceiptClassification({row,verified,generation,e
   if(expected.size)fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_CLOSURE_MISMATCH');
   return true;
 }
-function readSdkInstallReceipt({binding,verified,nativeProjection,home,env,generation,expectedFixture}){
+function readSdkInstallReceipt({binding,verified,nativeProjection,home,env,generation,expectedFixture,windowsFixture=false}){
   if(binding.product_id!=='xiio-native-cli'||binding.dependency_id!==SDK_LOCAL_AGENT_DEPENDENCY||
      binding.owner_repo!==SDK_LOCAL_AGENT_OWNER||binding.accepted_generation!==generation)
     fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_BINDING_IDENTITY_MISMATCH');
   const installation=binding.install_receipt_path??binding.install_receipt;
-  const state=path.join(path.resolve(env.XDG_STATE_HOME||path.join(home,'.local/state')),'xi-io','installer');
+  const state=path.join(windowsFixture?windowsFixtureContext(home,env).dataRoot:path.resolve(env.XDG_STATE_HOME||path.join(home,'.local/state')),'xi-io','installer');
   if(typeof installation!=='string'||!path.isAbsolute(installation)||path.resolve(installation)!==installation||
      !installation.startsWith(state+path.sep)||(binding.install_receipt!==undefined&&binding.install_receipt!==installation))
     fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_UNBOUND');
-  const before=privateRegular(installation);
+  const regular=windowsFixture?windowsFixtureRegular:privateRegular;
+  const before=regular(installation);
   if(before.size<=0||before.size>4*1024*1024)fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_BOUNDS');
   const bytes=fs.readFileSync(installation);
   const digest=createHash('sha256').update(bytes).digest('hex');
   let row;try{row=JSON.parse(bytes)}catch{fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_INVALID')}
-  assertSdkInstallReceiptClassification({row,verified,generation,expectedFixture});
+  if(windowsFixture){
+    const manifest=binding.install_receipt_manifest;
+    const available=new Map(Object.values(verified.runtime_exports).map(x=>[x.destination_scope+'\0'+x.destination,x]));
+    if(!expectedFixture||row.schema_version!=='xiio-installer-windows-native-origin/v2'||row.state!=='FRESH_CONTENT_VERIFIED'||
+       row.fixture!==true||row.channel!=='fixture'||row.profile_id!=='xiio-native-cli:whole-sdk-receiving-fixture'||row.product_id!=='xiio-native-cli'||row.version!==generation||
+       row.native_predecessor!==true||row.platform_family!=='windows'||row.mode_semantics!=='WINDOWS_CONTENT_ONLY'||row.provider_effect!==false||row.effect_authority!==false||
+       !manifest||manifest.fixture!==true||manifest.channel!==row.channel||manifest.profile_id!==row.profile_id||manifest.product_id!==row.product_id||manifest.version!==row.version||
+       nativeProjection.installed_manifest_sha256!==row.manifest_sha256||!Array.isArray(row.entries)||!Array.isArray(manifest.payload)||
+       row.entries.length!==available.size||manifest.payload.length!==available.size||nativeProjection.installed_content_files_verified!==available.size)
+      fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_CLASSIFICATION_INVALID');
+    for(const [index,entry] of row.entries.entries()){
+      const key=entry.destination_scope+'\0'+entry.destination,spec=available.get(key),source=manifest.payload[index];
+      if(!spec||entry.destination_scope!=='xdg_data'||!entry.destination.startsWith('xi-io/cli/releases/'+generation+'/')||
+         spec.sha256!==entry.sha256||spec.mode!=='content'||spec.mode_semantics!=='WINDOWS_CONTENT_ONLY'||
+         !/^[0-9a-f]+:[0-9a-f]+$/.test(entry.file_id||'')||!/^[0-9a-f]+:[0-9a-f]+$/.test(entry.parent_id||'')||
+         source.destination_scope!==entry.destination_scope||source.destination!==entry.destination||source.sha256!==entry.sha256||source.size!==entry.size||source.mode!=='0644'||source.overwrite!=='fail'||source.source!=='generation/'+entry.destination.slice(('xi-io/cli/releases/'+generation+'/').length))
+        fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_ENTRY_MISMATCH');
+      available.delete(key);
+    }
+    if(available.size)fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_CLOSURE_MISMATCH');
+  }else assertSdkInstallReceiptClassification({row,verified,generation,expectedFixture});
   const ownerFields={
     install_receipt_path:installation,install_receipt_sha256:digest,
     install_receipt_product_id:row.product_id,install_receipt_profile_id:row.profile_id,
@@ -466,11 +523,11 @@ function readSdkInstallReceipt({binding,verified,nativeProjection,home,env,gener
     install_receipt_custody_verified:true,
   };
   const hasOwnerFields=Object.keys(ownerFields).some(key=>Object.hasOwn(nativeProjection,key)||Object.hasOwn(binding,key));
-  if(!expectedFixture||hasOwnerFields){
+  if(!expectedFixture||hasOwnerFields||windowsFixture){
     for(const [key,value] of Object.entries(ownerFields))
       if(nativeProjection[key]!==value||binding[key]!==value)fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_OWNER_CUSTODY_UNVERIFIED');
   }
-  const after=privateRegular(installation);
+  const after=regular(installation);
   if(after.dev!==before.dev||after.ino!==before.ino||after.size!==before.size||
      createHash('sha256').update(fs.readFileSync(installation)).digest('hex')!==digest)
     fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_DRIFT');
@@ -495,22 +552,27 @@ export function readVerifiedInstallerDependencyBindingSync({
   for(const key of ['XDG_DATA_HOME','XDG_STATE_HOME','XDG_CONFIG_HOME','XDG_CACHE_HOME'])
     if(typeof env[key]==='string')nativeEnv[key]=env[key];
   if(before.fixture)nativeEnv.PYTHONPATH=env.XIIO_TEST_INSTALLER_PYTHONPATH;
+  if(before.windowsFixture){
+    const systemRoot=process.env.SystemRoot;
+    if(typeof systemRoot!=='string'||!path.isAbsolute(systemRoot))fail('SDK_LOCAL_AGENT_TEST_INSTALLER_SCOPE_INVALID');
+    Object.assign(nativeEnv,{SystemRoot:systemRoot,WINDIR:systemRoot,PATH:path.dirname(installer_bin)+';'+path.join(systemRoot,'System32'),LOCALAPPDATA:env.LOCALAPPDATA,APPDATA:env.APPDATA,USERPROFILE:home});
+  }
   const verifyArgs=['verify-dependency-binding',receipt,dependencyId,ownerRepo,generation];
-  if(!before.fixture)verifyArgs.push('--require-install-receipt-custody');
-  const run=spawnSync(installer_bin,verifyArgs,{
+  if(!before.fixture||before.windowsFixture)verifyArgs.push('--require-install-receipt-custody');
+  const run=spawnSync(installer_bin,before.windowsFixture?['-B','-m','xiio_installer.cli',...verifyArgs]:verifyArgs,{
     shell:false,encoding:'utf8',timeout:timeout_ms,maxBuffer:MAX_OUTPUT_BYTES,env:nativeEnv,
   });
   if(run.error||run.signal||run.status!==0)fail('INSTALLER_DEPENDENCY_VERIFICATION_REFUSED');
   let parsed;try{parsed=JSON.parse(run.stdout)}catch{fail('INSTALLER_DEPENDENCY_VERIFIER_JSON_INVALID')}
   const after=inspectInstallerExecutable(installer_bin,{home,env});
-  if(after.digest!==before.digest||after.dev!==before.dev||after.ino!==before.ino||after.size!==before.size||after.provenance!==before.provenance)fail('SDK_LOCAL_AGENT_INSTALLER_EXECUTABLE_DRIFT');
-  const verified=stableProjection(parsed,{dependencyId,ownerRepo,generation});
+  if(after.digest!==before.digest||after.dev!==before.dev||after.ino!==before.ino||after.size!==before.size||after.provenance!==before.provenance||after.sourceDigest!==before.sourceDigest)fail('SDK_LOCAL_AGENT_INSTALLER_EXECUTABLE_DRIFT');
+  const verified=stableProjection(parsed,{dependencyId,ownerRepo,generation,windowsFixture:before.windowsFixture===true});
   if(verified.binding_receipt_path!==receipt)fail('INSTALLER_DEPENDENCY_RECEIPT_PATH_MISMATCH');
-  privateRegular(receipt);
+  (before.windowsFixture?windowsFixtureRegular:privateRegular)(receipt);
   const bindingBytes=fs.readFileSync(receipt);
   if(createHash('sha256').update(bindingBytes).digest('hex')!==verified.binding_sha256)fail('INSTALLER_DEPENDENCY_RECEIPT_DRIFT');
   const binding=JSON.parse(bindingBytes);
-  const installation=readSdkInstallReceipt({binding,verified,nativeProjection:parsed,home,env,generation,expectedFixture:after.fixture});
+  const installation=readSdkInstallReceipt({binding,verified,nativeProjection:parsed,home,env,generation,expectedFixture:after.fixture,windowsFixture:after.windowsFixture===true});
   if(createHash('sha256').update(fs.readFileSync(receipt)).digest('hex')!==verified.binding_sha256)fail('INSTALLER_DEPENDENCY_RECEIPT_DRIFT');
   return Object.freeze({...verified,...installation,installer_executable_sha256:after.digest,
     installer_provenance:after.provenance,test_fixture:installation.install_receipt_fixture});
@@ -551,13 +613,15 @@ export function resolveSdkReceivingGeneration({
         return Object.freeze({ok:true,first_red:null,generation:lines[1],sdk_root:root,source_checkout:true,authority_granted:false,provider_effect:false});
       return blocked('SDK_LOCAL_AGENT_NATIVE_BINDING_REQUIRED');
     }
-    if(process.platform!=='linux')return blocked('SDK_LOCAL_AGENT_NATIVE_PLATFORM_UNQUALIFIED');
+    const windowsFixture=process.platform==='win32'&&env.XIIO_TEST_ONLY_NATIVE_RECEIVER==='1';
+    if(process.platform!=='linux'&&!windowsFixture)return blocked('SDK_LOCAL_AGENT_NATIVE_PLATFORM_UNQUALIFIED');
+    if(windowsFixture)windowsFixtureContext(home,env);
     if(path.dirname(root)!==releaseRoot||!sdkGenerationRef(path.basename(root)))return blocked('SDK_LOCAL_AGENT_RELEASE_IDENTITY_INVALID');
     const generation=path.basename(root);
     const selector=path.join(home,'.local','share','xi-io','cli','sdk.path');
-    privateRegular(selector);
+    (windowsFixture?windowsFixtureRegular:privateRegular)(selector);
     if(fs.readFileSync(selector,'utf8')!==root+'\n')return blocked('SDK_LOCAL_AGENT_SELECTOR_DRIFT');
-    const state=path.resolve(env.XDG_STATE_HOME||path.join(home,'.local/state'));
+    const state=windowsFixture?windowsFixtureContext(home,env).dataRoot:path.resolve(env.XDG_STATE_HOME||path.join(home,'.local/state'));
     const receipt=path.join(state,'xi-io','installer','dependencies',SDK_LOCAL_AGENT_DEPENDENCY+'.binding.json');
     const installer=env.XIIO_INSTALLER_BIN;
     const binding=readVerifiedInstallerDependencyBindingSync({binding_receipt_path:receipt,expected_dependency_id:SDK_LOCAL_AGENT_DEPENDENCY,

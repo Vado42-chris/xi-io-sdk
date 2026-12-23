@@ -98,7 +98,8 @@ def prepare(root: Path, candidate: bytes, receipt: dict, installed_root: Path, s
 # A Publisher release lock authenticates generation and the actual Installer
 # binding. No selector, service start, or provider authority is created here.
 def prepare_whole_sdk_source(root: Path, repository: Path, generation: str, *, test_fixture: bool=False) -> tuple[dict, dict]:
-    must(sys.platform == 'linux', 'WHOLE_SDK_LINUX_SOURCE_ONLY')
+    windows_fixture = sys.platform == 'win32' and test_fixture
+    must(sys.platform == 'linux' or windows_fixture, 'WHOLE_SDK_LINUX_SOURCE_ONLY')
     must(re.fullmatch(r'[0-9a-f]{40}', generation) is not None, 'SDK_EXACT_ACCEPTED_GENERATION_REQUIRED')
     must(root.is_absolute() and root.resolve() == root and not root.exists(), 'SDK_STAGE_NEW_ABSOLUTE_REQUIRED')
     must(root != Path('/') and BASE.resolve() not in root.parents and root != BASE.resolve(), 'STAGE_MUST_BE_OUTSIDE_INSTALLED_TREE')
@@ -126,8 +127,12 @@ def prepare_whole_sdk_source(root: Path, repository: Path, generation: str, *, t
         total+=len(data); must(total<=64*1024*1024 and len(seen)<=4096, 'SDK_RUNTIME_PAYLOAD_BOUNDS')
         if relative=='package.json': must(json.loads(data).get('name')=='@xi-io/sdk', 'SDK_PACKAGE_IDENTITY_MISMATCH')
         destination=f'xi-io/cli/releases/{generation}/{relative}'
+        payload_mode=mode[-4:]
+        if windows_fixture:
+            if mode=='100755': must(relative.startswith('bin/') and relative.endswith('.mjs'), 'SDK_WINDOWS_NATIVE_EXECUTABLE_UNQUALIFIED')
+            payload_mode='0644'  # Node module content, not a Windows native executable.
         rows.append((relative,data,{'source':f'generation/{relative}','sha256':sha(data),'size':len(data),
-                     'destination_scope':'xdg_data','destination':destination,'mode':mode[-4:],'overwrite':'fail'}))
+                     'destination_scope':'xdg_data','destination':destination,'mode':payload_mode,'overwrite':'fail'}))
         field=names.get(relative,'sdk_file_'+str(len(rows)-1))
         must(field not in exports,'SDK_EXPORT_DUPLICATE')
         exports[field]={'destination_scope':'xdg_data','destination':destination}
