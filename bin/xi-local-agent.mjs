@@ -167,9 +167,11 @@ export async function boundedWorkspaceRead(a){
  const line=a.line??1,limit=a.limit??200;
  if(!Number.isSafeInteger(line)||line<1||!Number.isSafeInteger(limit)||limit<1||limit>400)throw Error('WORKSPACE_READ_ARGUMENT_INVALID');
  const candidate=workspaceReadTarget(a.path), actual=await fsp.realpath(candidate), relative=path.relative(cwd,actual);
+ // Keep the more specific out-of-workspace refusal before the coordinate
+ // drift check. Both conditions still refuse before reading any file bytes.
+ if(!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw Error('WORKSPACE_READ_SYMLINK_ESCAPE_DENIED');
  // Reject case aliases and links/junctions, even when a resolved target remains inside the workspace.
  if(actual!==candidate)throw Error('WORKSPACE_READ_COORDINATE_DRIFT');
- if(!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw Error('WORKSPACE_READ_SYMLINK_ESCAPE_DENIED');
  const before=await fsp.stat(actual,{bigint:true});
  if(!before.isFile()||before.size>BigInt(LOCAL_READ_MAX_SOURCE_BYTES))throw Error('WORKSPACE_READ_TARGET_TOO_LARGE_OR_NOT_FILE');
  const {bytes:buf}=readExactBytes(actual,{length:Number(before.size),expectedIdentity:before});

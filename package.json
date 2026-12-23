@@ -129,7 +129,9 @@
     "./install/consumer-ownership": "./src/install/installed-consumer-ownership.mjs",
     "./interaction/agent-modes": "./src/interaction/agent-modes.mjs",
     "./identity/account-binding": "./src/identity/account-binding.mjs",
-    "./worker/execution-route": "./src/worker/execution-route.mjs"
+    "./worker/execution-route": "./src/worker/execution-route.mjs",
+    "./dataforge/authorized-record-read-client": "./src/dataforge/authorized-record-read-client.mjs",
+    "./dataforge/installed-headless-reader": "./src/dataforge/installed-headless-reader.mjs"
   },
   "scripts": {
     "check:onboarding-current": "node --test scripts/validate-onboarding-current.mjs test/oath-ward-context.test.mjs",
@@ -229,7 +231,8 @@
     "check:contract-surface-inventory": "node scripts/validate-contract-surface-inventory.mjs",
     "check:product-operation-admission-binding": "node scripts/validate-product-operation-admission-binding.mjs",
     "check:callable-catalog": "node scripts/validate-callable-catalog.mjs",
-    "check:shared-runtime-identity": "npm run check:account-binding && npm run check:launch-session && npm run check:installer-dependency-binding-client && npm run check:worker-runtime-package && npm run check:yar-return && npm run check:two-sided-provider-meter && npm run check:fractal-consumer-receipt && npm run check:fractal-consumer-receipt-cli && npm run check:installed-consumer-ownership",
+    "check:dataforge-headless-read": "node --test test/dataforge-headless-read.test.mjs",
+    "check:shared-runtime-identity": "npm run check:dataforge-headless-read && npm run check:account-binding && npm run check:launch-session && npm run check:installer-dependency-binding-client && npm run check:worker-runtime-package && npm run check:yar-return && npm run check:two-sided-provider-meter && npm run check:fractal-consumer-receipt && npm run check:fractal-consumer-receipt-cli && npm run check:installed-consumer-ownership",
     "check:product-surface-runtime": "node --test test/product-surface-runtime-installer.test.mjs",
     "check:installed-consumer-ownership": "node --test test/installed-consumer-ownership.test.mjs",
     "check:agent-interaction-modes": "node --test test/agent-interaction-modes.test.mjs",

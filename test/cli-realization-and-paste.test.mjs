@@ -118,6 +118,9 @@ test('local workspace text projection stays bounded, paginated and contained', (
     writeFileSync(join(workspace,'oversized.md'),'x'.repeat(65537));
     writeFileSync(join(outside,'private.txt'),'outside workspace');
     symlinkSync(outside,join(workspace,'external'),process.platform==='win32'?'junction':'dir');
+    mkdirSync(join(workspace,'inside'));
+    writeFileSync(join(workspace,'inside','note.txt'),'contained fixture');
+    symlinkSync(join(workspace,'inside'),join(workspace,'alias'),process.platform==='win32'?'junction':'dir');
     const script = `
       import assert from 'node:assert/strict';
       import {readFileSync} from 'node:fs';
@@ -137,6 +140,7 @@ test('local workspace text projection stays bounded, paginated and contained', (
       await assert.rejects(boundedWorkspaceRead({path:'oversized.md'}),/WORKSPACE_READ_TARGET_TOO_LARGE_OR_NOT_FILE/);
       await assert.rejects(boundedWorkspaceRead({path:'../outside/private.txt'}),/PATH_DENIED/);
       await assert.rejects(boundedWorkspaceRead({path:'external/private.txt'}),/WORKSPACE_READ_SYMLINK_ESCAPE_DENIED/);
+      await assert.rejects(boundedWorkspaceRead({path:'alias/note.txt'}),/WORKSPACE_READ_COORDINATE_DRIFT/);
     `;
     const result=spawnSync(process.execPath,['--input-type=module','-e',script],{
       cwd:workspace,env:{...process.env,HOME:tmp,XDG_STATE_HOME:join(tmp,'state'),OLLAMA_HOST:'invalid',NODE_OPTIONS:''},encoding:'utf8',timeout:20000,

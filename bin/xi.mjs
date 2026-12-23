@@ -38,6 +38,7 @@ import {
   rotflMutationCommandClass,
 } from '../src/preflight/order-runtime.mjs';
 import { runCli, commandLexicon } from '../src/cli/public-exports.mjs';
+import {runDataForgeReopen} from '../src/dataforge/installed-headless-reader.mjs';
 import { recoverAriesRunner, discoverRunnerServices, discoverRunnerListener } from '../src/recovery/aries-runner.mjs';
 import { recoverInboxRuntime } from '../src/recovery/inbox-runtime.mjs';
 import { executePneuma } from '../src/runtime/pneuma-frontdoor.mjs';
@@ -118,6 +119,9 @@ Human registries:
   xi-io registry tools          Show local Ollama workspace tools
   xi-io registry sdk            Show exact public SDK callables
   xi-io registry primitives     Show public SDK primitive catalog
+  xi-io dataforge reopen --matter <matter:...> --record <ws:...>
+                                 First-party admitted record read; no native session copied
+      [--version-ref REF --record-generation REF --source-lineage-ref REF --payload-digest SHA256]
   xi-io doctor                  Show workspace/Ollama/tool readiness + disk-truth compass
   xi-io status --json           Read-only CLI/compass/Hex/Studio/Inbox status envelope
   xi-io search status            Read local Search runtime status
@@ -1819,6 +1823,9 @@ if (
     process.stdout.write(JSON.stringify(result,null,2)+'\n');
     process.exitCode = result.state === 'BLOCKED' ? 2 : 0;
   } else usage(1);
+} else if (top === 'dataforge') {
+  const result=await runDataForgeReopen(process.argv.slice(2));
+  emitCliResult('dataforge.reopen',result,{stable:true});
 } else if (top === 'sdk') {
   const argv = process.argv.slice(3);
   const call = argv.length === 1 && argv[0] === 'commands' ? ['--commands']
