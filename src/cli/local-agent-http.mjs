@@ -187,7 +187,8 @@ export function startLocalAgentServer({
   };
   const installedProof = value=>value?.ok===true&&value.custody_verified===true&&value.source_checkout===false&&
     /^[a-f0-9]{40}$/.test(value.generation||'')&&/^[a-f0-9]{64}$/.test(value.binding_sha256||'')&&
-    value.authority_granted===false&&value.provider_effect===false;
+    value.authority_granted===false&&value.provider_effect===false&&
+    (value.test_fixture===true||(value.test_fixture===false&&value.install_receipt_custody_verified===true));
   let busy = false;
   const server = http.createServer(async (req, res) => {
     const bound = server.address()?.port ?? port;
@@ -215,6 +216,7 @@ export function startLocalAgentServer({
           installed_sdk_generation_verified: installedOk,
           installed_sdk_generation:installedOk?generation.generation:null,
           installed_sdk_test_fixture:installedOk&&generation.test_fixture===true,
+          installed_sdk_install_receipt_custody_verified:installedOk&&generation.install_receipt_custody_verified===true,
           installed_sdk_root: generation.sdk_root || null,
           runtime_verified: runtimeOk,
           native_receipt_state: installedOk

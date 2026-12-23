@@ -14,7 +14,7 @@ assert.ok(['198','179'].includes(owner));
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 const tick=()=>new Promise(r=>setImmediate(r));
 // Labelled test-only runtime observation: the actual native binding regression is separate.
-const fixtureProof=()=>({ok:true,first_red:null,generation:'a'.repeat(40),binding_sha256:'b'.repeat(64),custody_verified:true,source_checkout:false,authority_granted:false,provider_effect:false});
+const fixtureProof=()=>({ok:true,first_red:null,generation:'a'.repeat(40),binding_sha256:'b'.repeat(64),custody_verified:true,source_checkout:false,authority_granted:false,provider_effect:false,test_fixture:true,install_receipt_custody_verified:false});
 async function fixture({timeout=1000,throwTurn=false}={}){
  let listener;const server={address(){return {port:3109};},once(){return this;},listen(_port,_host,ready){ready();}};
  const context=vm.createContext({Buffer,process,console,AbortController,setTimeout,clearTimeout});

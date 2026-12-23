@@ -28,7 +28,7 @@ let release;
 const server = await startLocalAgentServer({
   port: 0,
   uiDir: ui,
-  observeInstalledGeneration: () => ({ ok: true, first_red: null, sdk_root: '/fixture/sdk', agent: '/fixture/sdk/bin/xi-local-agent.mjs', generation:'a'.repeat(40), binding_sha256:'b'.repeat(64), custody_verified:true, source_checkout:false, provider_effect:false, authority_granted:false }),
+  observeInstalledGeneration: () => ({ ok: true, first_red: null, sdk_root: '/fixture/sdk', agent: '/fixture/sdk/bin/xi-local-agent.mjs', generation:'a'.repeat(40), binding_sha256:'b'.repeat(64), custody_verified:true, source_checkout:false, provider_effect:false, authority_granted:false, test_fixture:true, install_receipt_custody_verified:false }),
   status: async () => ({ model: 'fixture', execution: 'PREVIEW', ollama_state: 'NOT_CALLED' }),
   handleTurn: async (message) => {
     turns.push(message);
@@ -203,7 +203,7 @@ let settle;
 const slow = await startLocalAgentServer({
   port: 0,
   turnTimeoutMs: 100,
-  observeInstalledGeneration: () => ({ ok: true, first_red: null, sdk_root: '/fixture/sdk', agent: '/fixture/sdk/bin/xi-local-agent.mjs', generation:'a'.repeat(40), binding_sha256:'b'.repeat(64), custody_verified:true, source_checkout:false, provider_effect:false, authority_granted:false }),
+  observeInstalledGeneration: () => ({ ok: true, first_red: null, sdk_root: '/fixture/sdk', agent: '/fixture/sdk/bin/xi-local-agent.mjs', generation:'a'.repeat(40), binding_sha256:'b'.repeat(64), custody_verified:true, source_checkout:false, provider_effect:false, authority_granted:false, test_fixture:true, install_receipt_custody_verified:false }),
   status: async () => ({ model: 'fixture' }),
   handleTurn: async (message, { signal } = {}) => {
     if (message !== 'stuck') return `echo:${message}`;

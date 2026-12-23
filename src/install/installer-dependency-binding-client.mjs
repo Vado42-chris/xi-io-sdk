@@ -415,6 +415,68 @@ function inspectInstallerExecutable(file,{home,env}){
   return {digest,dev:st.dev,ino:st.ino,size:st.size,provenance:'DPKG_PACKAGE_OWNER_VERIFIED',fixture:false};
 }
 
+
+// Consumer classification is independent from the caller's test environment.
+// Exact native owner install receipt rows must reconcile with all verified
+// dependency exports. A fixture receipt is never a production receipt.
+export function assertSdkInstallReceiptClassification({row,verified,generation,expectedFixture}={}){
+  if(!row||row.schema_version!=='xiio-installer-receipt-v1'||row.product_id!=='xiio-native-cli'||
+     row.version!==generation||typeof row.fixture!=='boolean'||!Array.isArray(row.entries))
+    fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_INVALID');
+  if(row.fixture===true&&expectedFixture!==true)fail('SDK_LOCAL_AGENT_FIXTURE_RECEIPT_NOT_PRODUCTION');
+  if(expectedFixture===true?(row.fixture!==true||row.channel!=='fixture'||row.profile_id!=='xiio-native-cli:whole-sdk-receiving-fixture'):
+    (row.fixture!==false||row.channel!=='stable'||row.profile_id!=='xiio-native-cli:unified-order7'))
+    fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_CLASSIFICATION_INVALID');
+  const exports=Object.values(verified.runtime_exports||{});
+  const expected=new Map(exports.map(spec=>[spec.destination_scope+'\0'+spec.destination,spec]));
+  if(!exports.length||expected.size!==exports.length||row.entries.length!==expected.size)fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_CLOSURE_MISMATCH');
+  const prefix='xi-io/cli/releases/'+generation+'/';
+  for(const entry of row.entries){
+    const key=entry?.destination_scope+'\0'+entry?.destination;
+    const spec=expected.get(key);
+    if(!spec||entry.destination_scope!=='xdg_data'||!entry.destination.startsWith(prefix)||
+       entry.source!=='generation/'+entry.destination.slice(prefix.length)||entry.write_committed!==true||
+       entry.action!=='create'||entry.overwrite!=='fail'||entry.expected_sha256!==spec.sha256||
+       entry.installed_sha256!==spec.sha256||entry.expected_mode!==parseInt(spec.mode,8)||entry.installed_mode!==parseInt(spec.mode,8))
+      fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_ENTRY_MISMATCH');
+    expected.delete(key);
+  }
+  if(expected.size)fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_CLOSURE_MISMATCH');
+  return true;
+}
+function readSdkInstallReceipt({binding,verified,nativeProjection,home,env,generation,expectedFixture}){
+  if(binding.product_id!=='xiio-native-cli'||binding.dependency_id!==SDK_LOCAL_AGENT_DEPENDENCY||
+     binding.owner_repo!==SDK_LOCAL_AGENT_OWNER||binding.accepted_generation!==generation)
+    fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_BINDING_IDENTITY_MISMATCH');
+  const installation=binding.install_receipt_path??binding.install_receipt;
+  const state=path.join(path.resolve(env.XDG_STATE_HOME||path.join(home,'.local/state')),'xi-io','installer');
+  if(typeof installation!=='string'||!path.isAbsolute(installation)||path.resolve(installation)!==installation||
+     !installation.startsWith(state+path.sep)||(binding.install_receipt!==undefined&&binding.install_receipt!==installation))
+    fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_UNBOUND');
+  const before=privateRegular(installation);
+  if(before.size<=0||before.size>4*1024*1024)fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_BOUNDS');
+  const bytes=fs.readFileSync(installation);
+  const digest=createHash('sha256').update(bytes).digest('hex');
+  let row;try{row=JSON.parse(bytes)}catch{fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_INVALID')}
+  assertSdkInstallReceiptClassification({row,verified,generation,expectedFixture});
+  const ownerFields={
+    install_receipt_path:installation,install_receipt_sha256:digest,
+    install_receipt_product_id:row.product_id,install_receipt_profile_id:row.profile_id,
+    install_receipt_version:row.version,install_receipt_channel:row.channel,install_receipt_fixture:row.fixture,
+    install_receipt_custody_verified:true,
+  };
+  const hasOwnerFields=Object.keys(ownerFields).some(key=>Object.hasOwn(nativeProjection,key)||Object.hasOwn(binding,key));
+  if(!expectedFixture||hasOwnerFields){
+    for(const [key,value] of Object.entries(ownerFields))
+      if(nativeProjection[key]!==value||binding[key]!==value)fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_OWNER_CUSTODY_UNVERIFIED');
+  }
+  const after=privateRegular(installation);
+  if(after.dev!==before.dev||after.ino!==before.ino||after.size!==before.size||
+     createHash('sha256').update(fs.readFileSync(installation)).digest('hex')!==digest)
+    fail('SDK_LOCAL_AGENT_INSTALL_RECEIPT_DRIFT');
+  return Object.freeze({...ownerFields,install_receipt_custody_verified:hasOwnerFields});
+}
+
 export function readVerifiedInstallerDependencyBindingSync({
   binding_receipt_path,expected_dependency_id,expected_owner_repo,expected_generation,installer_bin,timeout_ms=15000,home=os.homedir(),env=process.env,
 }={}){
@@ -433,7 +495,9 @@ export function readVerifiedInstallerDependencyBindingSync({
   for(const key of ['XDG_DATA_HOME','XDG_STATE_HOME','XDG_CONFIG_HOME','XDG_CACHE_HOME'])
     if(typeof env[key]==='string')nativeEnv[key]=env[key];
   if(before.fixture)nativeEnv.PYTHONPATH=env.XIIO_TEST_INSTALLER_PYTHONPATH;
-  const run=spawnSync(installer_bin,['verify-dependency-binding',receipt,dependencyId,ownerRepo,generation],{
+  const verifyArgs=['verify-dependency-binding',receipt,dependencyId,ownerRepo,generation];
+  if(!before.fixture)verifyArgs.push('--require-install-receipt-custody');
+  const run=spawnSync(installer_bin,verifyArgs,{
     shell:false,encoding:'utf8',timeout:timeout_ms,maxBuffer:MAX_OUTPUT_BYTES,env:nativeEnv,
   });
   if(run.error||run.signal||run.status!==0)fail('INSTALLER_DEPENDENCY_VERIFICATION_REFUSED');
@@ -445,17 +509,11 @@ export function readVerifiedInstallerDependencyBindingSync({
   privateRegular(receipt);
   const bindingBytes=fs.readFileSync(receipt);
   if(createHash('sha256').update(bindingBytes).digest('hex')!==verified.binding_sha256)fail('INSTALLER_DEPENDENCY_RECEIPT_DRIFT');
-  if(after.fixture){
-    const binding=JSON.parse(bindingBytes);
-    const installation=binding.install_receipt;
-    const state=env.XDG_STATE_HOME;
-    if(typeof installation!=='string'||!installation.startsWith(state+path.sep))fail('SDK_LOCAL_AGENT_TEST_INSTALL_RECEIPT_UNBOUND');
-    privateRegular(installation);
-    const row=JSON.parse(fs.readFileSync(installation,'utf8'));
-    if(row.fixture!==true||row.channel!=='fixture'||row.profile_id!=='xiio-native-cli:whole-sdk-receiving-fixture'||
-       row.product_id!=='xiio-native-cli'||row.version!==generation)fail('SDK_LOCAL_AGENT_TEST_INSTALL_RECEIPT_INVALID');
-  }
-  return Object.freeze({...verified,installer_executable_sha256:after.digest,installer_provenance:after.provenance,test_fixture:after.fixture});
+  const binding=JSON.parse(bindingBytes);
+  const installation=readSdkInstallReceipt({binding,verified,nativeProjection:parsed,home,env,generation,expectedFixture:after.fixture});
+  if(createHash('sha256').update(fs.readFileSync(receipt)).digest('hex')!==verified.binding_sha256)fail('INSTALLER_DEPENDENCY_RECEIPT_DRIFT');
+  return Object.freeze({...verified,...installation,installer_executable_sha256:after.digest,
+    installer_provenance:after.provenance,test_fixture:installation.install_receipt_fixture});
 }
 function installedTreeFiles(root){
   const expected=[];
@@ -516,6 +574,6 @@ export function resolveSdkReceivingGeneration({
       local_agent_service_module:'src/install/local-agent-service.mjs',sdk_package_manifest:'package.json'}))
       if(binding.fields[field]!==path.join(root,relative))return blocked('SDK_LOCAL_AGENT_NAMED_EXPORT_MISMATCH');
     return Object.freeze({ok:true,first_red:null,generation,sdk_root:root,binding_sha256:binding.binding_sha256,
-      custody_verified:true,source_checkout:false,installer_provenance:binding.installer_provenance,installer_executable_sha256:binding.installer_executable_sha256,test_fixture:binding.test_fixture,authority_granted:false,provider_effect:false});
+      custody_verified:true,source_checkout:false,installer_provenance:binding.installer_provenance,installer_executable_sha256:binding.installer_executable_sha256,install_receipt_custody_verified:binding.install_receipt_custody_verified,install_receipt_sha256:binding.install_receipt_sha256,test_fixture:binding.test_fixture,authority_granted:false,provider_effect:false});
   }catch(error){return blocked(typeof error?.code==='string'&&/^[A-Z][A-Z0-9_]+$/.test(error.code)?error.code:'SDK_LOCAL_AGENT_NATIVE_BINDING_UNVERIFIED')}
 }
