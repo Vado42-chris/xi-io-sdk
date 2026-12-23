@@ -11,6 +11,8 @@ import { createHash } from 'node:crypto';
 import { readExactBytes } from '../src/io/byte-reader.mjs';
 import { evaluateAgentResponseRealization } from '../src/evaluation/tool-verb-fidelity.mjs';
 import { startLocalAgentServer } from '../src/cli/local-agent-http.mjs';
+import {resolveSdkReceivingGeneration} from '../src/install/installer-dependency-binding-client.mjs';
+import {resolveWorkspaceArtifactIntent} from '../src/intent/workspace-artifact.mjs';
 import { requireLoopbackUrl } from '../src/mcp/stdio-tool-server.mjs';
 import { commandCatalog } from '../src/lexicon/baseline-commands.mjs';
 import { resolveLexiconCommand } from '../src/lexicon/resolve-token.mjs';
@@ -50,12 +52,10 @@ const MAX_ONCE_INPUT_BYTES = 65_536;
    direct one) must pass the same shared ROTFL lifecycle admission before any
    effectful tool runs; otherwise this file is a side door around it. */
 function sdkSourceGeneration() {
-  const root = fileURLToPath(new URL('..', import.meta.url));
-  const git = spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding:'utf8', timeout:5000 });
-  if (git.status === 0 && String(git.stdout || '').trim()) return String(git.stdout).trim();
-  const version = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
-  return `sdk-package:${version}`;
+  const received=resolveSdkReceivingGeneration({sdkRoot:fileURLToPath(new URL('..',import.meta.url))});
+  return received.test_fixture===true?null:received.generation;
 }
+
 export function effectGate() {
   if (!execute) return { ok:false, state:'BLOCKED', reason:'START_WITH_XI_CHAT_EXECUTE' };
   const admission = requireRotflMutationAdmission({ current_source_generation: sdkSourceGeneration() });
@@ -144,14 +144,35 @@ const tools=[
 ];
 const toolNames=tools.map((entry)=>entry.function.name);
 const LOCAL_READ_MAX_SOURCE_BYTES=64*1024, LOCAL_READ_MAX_CONTEXT_BYTES=4096;
+// A model may emit an ordinary absolute path for an admitted read. Convert it
+// to the existing relative-only resolver only after matching the canonical
+// workspace spelling. Effect tools still use target() directly.
+function workspaceReadTarget(raw){
+ if(typeof raw!=='string'||!raw.trim()||raw.includes('\0'))throw Error('PATH_DENIED');
+ const windows=process.platform==='win32';
+ if(windows&&/^[A-Za-z]:(?:$|[^\\/])/.test(raw))throw Error('PATH_DENIED');
+ if(!path.isAbsolute(raw)){if(windows&&raw.includes(':'))throw Error('PATH_DENIED');return target(raw);}
+ const ordinary=windows?raw.replace(/\//g,'\\'):raw;
+ if(windows&&!/^[A-Za-z]:\\/.test(ordinary))throw Error('PATH_DENIED');
+ const prefix=cwd+path.sep;
+ if(!ordinary.startsWith(prefix)||path.normalize(ordinary)!==ordinary)throw Error('PATH_DENIED');
+ const relative=ordinary.slice(prefix.length);
+ if(!relative||relative.includes(':'))throw Error('PATH_DENIED');
+ const candidate=target(relative);
+ if(candidate!==ordinary)throw Error('PATH_DENIED');
+ return candidate;
+}
+
 export async function boundedWorkspaceRead(a){
  const line=a.line??1,limit=a.limit??200;
  if(!Number.isSafeInteger(line)||line<1||!Number.isSafeInteger(limit)||limit<1||limit>400)throw Error('WORKSPACE_READ_ARGUMENT_INVALID');
- const candidate=target(a.path), actual=await fsp.realpath(candidate), relative=path.relative(cwd,actual);
+ const candidate=workspaceReadTarget(a.path), actual=await fsp.realpath(candidate), relative=path.relative(cwd,actual);
+ // Reject case aliases and links/junctions, even when a resolved target remains inside the workspace.
+ if(actual!==candidate)throw Error('WORKSPACE_READ_COORDINATE_DRIFT');
  if(!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw Error('WORKSPACE_READ_SYMLINK_ESCAPE_DENIED');
  const before=await fsp.stat(actual,{bigint:true});
  if(!before.isFile()||before.size>BigInt(LOCAL_READ_MAX_SOURCE_BYTES))throw Error('WORKSPACE_READ_TARGET_TOO_LARGE_OR_NOT_FILE');
- const {bytes:buf}=readExactBytes(actual,{length:Number(before.size)});
+ const {bytes:buf}=readExactBytes(actual,{length:Number(before.size),expectedIdentity:before});
  const after=await fsp.stat(actual,{bigint:true});
  if(before.dev!==after.dev||before.ino!==after.ino||before.size!==after.size||before.mtimeNs!==after.mtimeNs||await fsp.realpath(candidate)!==actual)throw Error('WORKSPACE_READ_TARGET_CHANGED');
  const raw=new TextDecoder('utf-8',{fatal:true}).decode(buf),lines=raw.split(/\r?\n/),out=[];
@@ -501,6 +522,18 @@ function realizationCorrection(realization) {
 
 async function chat(messages,{signal}={}){
   const observedToolCalls=[];
+  const failedReads=new Map();
+  const userText=String(messages.findLast(m=>m.role==='user')?.content||'');
+  const namedRead=/(?:^|\b)(?:use|call|invoke|run)\s+(?:the\s+)?read_workspace_text_file\b/i.test(userText);
+  // A bounded directly requested file read is not generic chat. Resolve the
+  // named text artifact with the incumbent intent classifier, including an
+  // unquoted simple filename such as README.md.
+  const natural=userText.match(/^\s*(?:(?:please|can you|could you|would you)\s+)*(?:read|inspect|open|show)\s+(?:the\s+file\s+)?(?:["'`]([^"'`\r\n]+)["'`]|([A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)*\.[A-Za-z0-9]{1,12}))(?=\s|[,.!?;:]|$)/i);
+  const file=natural?.[1]||natural?.[2];
+  const intent=file?resolveWorkspaceArtifactIntent('read '+JSON.stringify(file)):null;
+  const requestedPath=intent?.state==='RESOLVED'&&intent?.requested_operation==='READ_TEXT'?intent.resolved_path:null;
+  const requestedCoordinate=requestedPath?workspaceReadTarget(requestedPath):null;
+  const completedReads=new Set();
   for(let spin=0;spin<6;spin++){
     if(signal?.aborted) throw new Error('TURN_ABORTED');
     const bound=signal?AbortSignal.any([signal,AbortSignal.timeout(300000)]):AbortSignal.timeout(300000);
@@ -508,6 +541,8 @@ async function chat(messages,{signal}={}){
     if(!res.ok) throw new Error('OLLAMA_HTTP_'+res.status);
     const body=await res.json(), msg=body.message||{}; if(body.done_reason==='length')throw Error('LOCAL_MODEL_OUTPUT_BUDGET_EXHAUSTED'); messages.push(msg);
     if(!msg.tool_calls?.length) {
+      if(failedReads.size)throw Error('LOCAL_MODEL_READ_REFUSED:'+failedReads.values().next().value);
+      if((namedRead&&!observedToolCalls.includes('read_workspace_text_file'))||(requestedCoordinate&&!completedReads.has(requestedCoordinate)))throw Error('LOCAL_MODEL_READ_NOT_COMPLETED');
       const realization=evaluateAgentResponseRealization({
         responseText:msg.content||'',
         observedToolCalls,
@@ -521,10 +556,17 @@ async function chat(messages,{signal}={}){
     }
     for(const call of msg.tool_calls){
       const name=String(call.function?.name||'').trim();
-      if(name) observedToolCalls.push(name);
-      let content;
-      try{content=JSON.stringify(await tool(name,call.function?.arguments));}
-      catch(e){content=JSON.stringify({ok:false,state:'BLOCKED',reason:e.message});}
+      let content,result;
+      try{result=await tool(name,call.function?.arguments);}
+      catch(e){result={ok:false,state:'BLOCKED',reason:e.message};}
+      const refused=result?.ok===false||result?.state==='BLOCKED';
+      if(name==='read_workspace_text_file'){
+        const key=JSON.stringify(call.function?.arguments);
+        if(refused)failedReads.set(key,String(result.reason||'WORKSPACE_READ_FAILED'));
+        else {failedReads.delete(key);completedReads.add(workspaceReadTarget(result.path));}
+      }
+      if(name&&(name!=='read_workspace_text_file'||!refused))observedToolCalls.push(name);
+      content=JSON.stringify(result);
       messages.push({role:'tool',content});
     }
   }

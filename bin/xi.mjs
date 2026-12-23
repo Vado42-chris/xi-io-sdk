@@ -22,6 +22,7 @@ import { compileFlatpackContinuationPlan } from '../src/cadence/flatpack-continu
 import { compileMiniPromptStack, applyMiniPromptReceipt } from '../src/cadence/mini-prompt-stack.mjs';
 import { compileStudioHeadlessTopology, compileStudioRoster } from '../src/install/studio-headless-topology.mjs';
 import { compileLocalAgentServiceUnit } from '../src/install/local-agent-service.mjs';
+import {resolveSdkReceivingGeneration} from '../src/install/installer-dependency-binding-client.mjs';
 import { compileWorkEgressProjection } from '../src/work/egress.mjs';
 import { normalizeBaselineCommand, commandCatalog } from '../src/lexicon/baseline-commands.mjs';
 import { validateRotflDistributedAck, attachRotflContextToAckSet } from '../src/acks/distributed.mjs';
@@ -309,10 +310,8 @@ function writeOutput(value, out) {
 }
 
 function resolveSdkGeneration() {
-  const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-  const git=spawnSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8',timeout:5000});
-  if(git.status===0 && String(git.stdout||'').trim()) return String(git.stdout).trim();
-  return `sdk-package:${SDK_VERSION}`;
+  const received=resolveSdkReceivingGeneration({sdkRoot:path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')});
+  return received.test_fixture===true?null:received.generation;
 }
 
 function enforceRuntimeOor(argv) {
@@ -1953,8 +1952,14 @@ try {
       writeOutput(readRotflOrderRuntime({state_path:flags.state}), flags.out);
     } else if(sub==='init'){
       const input=readJson(flags.input,'--input');
+      const generation=resolveSdkGeneration();
+      if(!generation||(input.source_generation&&input.source_generation!==generation)){
+        emitCliResult('ack order init',{schema:'xiio.cli.rotfl-oor-block/v1',state:'BLOCKED',
+          first_red:!generation?'ROTFL_OOR_CURRENT_SOURCE_GENERATION_UNBOUND':'ROTFL_OOR_SOURCE_GENERATION_DRIFT'});
+        process.exit(2);
+      }
       writeOutput(initializeRotflOrderRuntime({
-        source_generation:input.source_generation || resolveSdkGeneration(),
+        source_generation:generation,
         managed_current:input.managed_current,
         state_path:flags.state,
       }), flags.out);

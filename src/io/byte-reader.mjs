@@ -13,6 +13,7 @@ export class ByteReadError extends Error {
 export function readExactBytes(target, {
   offset = 0,
   length,
+  expectedIdentity,
   io = fs,
 } = {}) {
   if (typeof target !== 'string' || !target.trim()) {
@@ -32,7 +33,12 @@ export function readExactBytes(target, {
   let result;
   try {
     descriptor = io.openSync(path.resolve(target), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-    const metadata = io.fstatSync(descriptor);
+    const metadata = expectedIdentity?io.fstatSync(descriptor,{bigint:true}):io.fstatSync(descriptor);
+    function requireIdentity(observed){
+      if(expectedIdentity&&['dev','ino','size','mtimeNs'].some(key=>observed[key]!==expectedIdentity[key]))
+        throw new ByteReadError('TARGET_IDENTITY_CHANGED','Opened file identity differs from the admitted coordinate');
+    }
+    requireIdentity(metadata);
     if (!metadata.isFile()) throw new ByteReadError('NOT_REGULAR_FILE', 'Target is not a regular file');
     const buffer = Buffer.alloc(length);
     let bytesRead = 0;
@@ -47,6 +53,7 @@ export function readExactBytes(target, {
     if (bytesRead !== length) {
       throw new ByteReadError('UNEXPECTED_EOF', 'Expected ' + length + ' bytes but received ' + bytesRead);
     }
+    if(expectedIdentity)requireIdentity(io.fstatSync(descriptor,{bigint:true}));
     result = Object.freeze({ bytes: buffer, bytesRead, offset });
   } catch (error) {
     failure = error instanceof ByteReadError ? error : new ByteReadError(error.code || 'READ_FAILURE', error.message, error);
