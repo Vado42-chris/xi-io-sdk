@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {reopenAuthorizedHeadlessStructuredRecord,FRAMEWORK_READER_SCHEMA} from '../src/dataforge/authorized-record-read-client.mjs';
-import {openInstalledAuthorizedHeadlessReader} from '../src/dataforge/installed-headless-reader.mjs';
+import {openInstalledAuthorizedHeadlessReader,resolveHeadlessReaderBinding,parseDataForgeReopenArgs,runDataForgeReopen} from '../src/dataforge/installed-headless-reader.mjs';
 const matterRef='matter:disposable-account-1',recordRef='ws:contact:disposable-1';
 const base={
   ok:true,schema:'xiio.sam_law.binder-fact-receiving/v1',
@@ -44,4 +44,63 @@ test('request rejects arbitrary matter/record selectors',async()=>{
 test('typed refusals retained, arbitrary provider secrets not printed',async()=>{
   await assert.rejects(run({schema:FRAMEWORK_READER_SCHEMA,reopenSelected:async()=>{throw new Error('REQUEST_SCOPE_GRANT_UNVERIFIED');}}),/REQUEST_SCOPE_GRANT_UNVERIFIED/);
   await assert.rejects(run({schema:FRAMEWORK_READER_SCHEMA,reopenSelected:async()=>{throw new Error('secret session value');}}),/HEADLESS_RECORD_READ_REFUSED/);
+});
+
+test('owner-selected binding coordinates admit canonical native paths, not drive-relative or network paths',()=>{
+  const g='a'.repeat(40);
+  const select=(receipt,platform)=>resolveHeadlessReaderBinding({
+    XIIO_HEADLESS_DATAFORGE_BINDING_RECEIPT:receipt,
+    XIIO_HEADLESS_DATAFORGE_GENERATION:g,
+  },platform);
+  assert.deepEqual(select('/var/lib/xiio/binding.json','linux'),{receipt:'/var/lib/xiio/binding.json',generation:g});
+  const windows=String.raw`F:\xi-io\installer\binding.json`;
+  assert.deepEqual(select(windows,'win32'),{receipt:windows,generation:g});
+  for(const value of [String.raw`F:binding.json`,String.raw`\binding.json`,String.raw`\\server\share\binding.json`,String.raw`F:\one\..\binding.json`,'/tmp/binding.json','F:/binding.json']){
+    assert.throws(()=>select(value,'win32'),/HEADLESS_SESSION_BINDING_UNBOUND/);
+  }
+  for(const value of ['relative.json','/tmp/../binding.json','/tmp/binding.json\n']){
+    assert.throws(()=>select(value,'linux'),/HEADLESS_SESSION_BINDING_UNBOUND/);
+  }
+});
+test('a namespace prefix alone is not an exact record or matter identity',async()=>{
+  let reads=0;
+  const reader={schema:FRAMEWORK_READER_SCHEMA,reopenSelected:async()=>{reads++;return base;}};
+  await assert.rejects(reopenAuthorizedHeadlessStructuredRecord({matterRef:'matter:',recordRef,reader}),/STRUCTURED_RECORD_EXACT_TARGET_REQUIRED/);
+  await assert.rejects(reopenAuthorizedHeadlessStructuredRecord({matterRef,recordRef:'ws:',reader}),/STRUCTURED_RECORD_EXACT_TARGET_REQUIRED/);
+  assert.equal(reads,0);
+});
+test('CLI selector validation runs before the installed owner factory, including repeats and extra flags',async()=>{
+  const args=['dataforge','reopen','--matter',matterRef,'--record',recordRef];
+  assert.deepEqual(parseDataForgeReopenArgs(args),{matterRef,recordRef});
+  assert.deepEqual(parseDataForgeReopenArgs(['dataforge','reopen','--record='+recordRef,'--matter='+matterRef]),{matterRef,recordRef});
+  let opens=0,reads=0;
+  const openReader=async()=>{opens++;return {schema:FRAMEWORK_READER_SCHEMA,reopenSelected:async()=>{reads++;return base;}};};
+  for(const invalid of [
+    [...args,'--matter','matter:other'],[...args,'--record='+recordRef],
+    [...args,'--tenant','tenant:other'],[...args,'--token','not-a-real-token'],
+    ['dataforge','reopen','--matter','matter:','--record',recordRef],
+    ['dataforge','reopen','--matter',matterRef,'--record','ws:'],
+    ['dataforge','reopen','--matter',matterRef],
+  ]){
+    const result=await runDataForgeReopen(invalid,{openReader});
+    assert.equal(result.state,'BLOCKED');
+    assert.equal(result.first_red,'STRUCTURED_RECORD_EXACT_TARGET_REQUIRED');
+    assert.equal(result.writes,0);
+  }
+  assert.equal(opens,0);
+  const valid=await runDataForgeReopen(args,{openReader});
+  assert.equal(opens,1);assert.equal(reads,1);
+  assert.equal(valid.state,'PARTIAL');
+  assert.equal(valid.recordRef,recordRef);
+  assert.equal(valid.payload,undefined);
+  assert.equal(valid.account_isolation_qualified,false);
+  assert.equal(valid.provider_effect,false);
+});
+test('valid request with unavailable real installed binding stays blocked',async()=>{
+  const result=await runDataForgeReopen(['dataforge','reopen','--matter',matterRef,'--record',recordRef],{
+    openReader:()=>openInstalledAuthorizedHeadlessReader({}),
+  });
+  assert.equal(result.state,'BLOCKED');
+  assert.equal(result.first_red,'HEADLESS_SESSION_BINDING_UNBOUND');
+  assert.equal(result.writes,0);
 });

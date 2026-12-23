@@ -7,11 +7,16 @@ export const FRAMEWORK_READER_SCHEMA='xiio.framework.headless-dataforge-reader/v
 const REF=/^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$/;
 const HASH=/^sha256:[a-f0-9]{64}$/;
 function refuse(code){const error=new Error(code);error.code=code;throw error;}
-function validRef(v,p){return typeof v==='string'&&REF.test(v)&&v.startsWith(p);}
+function validRef(v,p){return typeof v==='string'&&REF.test(v)&&v.startsWith(p)&&v.length>p.length;}
 
-export async function reopenAuthorizedHeadlessStructuredRecord({matterRef,recordRef,reader}={}){
+export function assertStructuredRecordSelection({matterRef,recordRef}={}){
   if(!validRef(matterRef,'matter:')||!validRef(recordRef,'ws:'))
     refuse('STRUCTURED_RECORD_EXACT_TARGET_REQUIRED');
+  return Object.freeze({matterRef,recordRef});
+}
+
+export async function reopenAuthorizedHeadlessStructuredRecord({matterRef,recordRef,reader}={}){
+  assertStructuredRecordSelection({matterRef,recordRef});
   if(!reader||typeof reader!=='object'||reader.schema!==FRAMEWORK_READER_SCHEMA||
       typeof reader.reopenSelected!=='function') refuse('HEADLESS_SESSION_BINDING_UNBOUND');
   let received;

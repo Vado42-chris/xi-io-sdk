@@ -3,17 +3,27 @@
  * Framework owns the first-party headless session and fresh effect-time Ward check.
  */
 import {importVerifiedInstallerDependencyModule} from '../install/installer-dependency-binding-client.mjs';
-import {FRAMEWORK_READER_SCHEMA} from './authorized-record-read-client.mjs';
+import path from 'node:path';
+import {FRAMEWORK_READER_SCHEMA,assertStructuredRecordSelection,reopenAuthorizedHeadlessStructuredRecord} from './authorized-record-read-client.mjs';
 const DEPENDENCY_ID='xiio-framework-headless-dataforge-reader';
 const OWNER_REPO='Vado42-chris/xi-io.net';
 const EXPORT_NAME='XIIO_HEADLESS_DATAFORGE_READER_MODULE';
 function refuse(code){const e=new Error(code);e.code=code;throw e;}
-export async function openInstalledAuthorizedHeadlessReader(env=process.env){
+// This only parses the owner's installed binding coordinates. It does not
+// certify custody, presence, platform availability, or session authority.
+export function resolveHeadlessReaderBinding(env,platform=process.platform){
   const receipt=env.XIIO_HEADLESS_DATAFORGE_BINDING_RECEIPT;
   const generation=env.XIIO_HEADLESS_DATAFORGE_GENERATION;
-  if(typeof receipt!=='string'||!receipt.startsWith('/')||
-    !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(String(generation||'')))
+  const paths=platform==='win32'?path.win32:path.posix;
+  if(typeof receipt!=='string'||receipt!==receipt.trim()||/[\r\n\0]/.test(receipt)||
+    !paths.isAbsolute(receipt)||paths.normalize(receipt)!==receipt||
+    (platform==='win32'&&(!/^[A-Za-z]:\\/.test(receipt)||receipt.slice(2).includes(':')))||
+    typeof generation!=='string'||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(generation))
     refuse('HEADLESS_SESSION_BINDING_UNBOUND');
+  return Object.freeze({receipt,generation});
+}
+export async function openInstalledAuthorizedHeadlessReader(env=process.env){
+  const {receipt,generation}=resolveHeadlessReaderBinding(env);
   const loaded=await importVerifiedInstallerDependencyModule({
     binding_receipt_path:receipt,
     expected_dependency_id:DEPENDENCY_ID,
@@ -29,4 +39,38 @@ export async function openInstalledAuthorizedHeadlessReader(env=process.env){
       typeof reader.reopenSelected!=='function')
     refuse('HEADLESS_SESSION_PRODUCER_INVALID');
   return reader;
+}
+
+// Both CLI parsing and API-level read validation use the same exact selector.
+// Reject duplicates instead of silently selecting the final occurrence.
+export function parseDataForgeReopenArgs(argv){
+  if(!Array.isArray(argv)||argv[0]!=='dataforge'||argv[1]!=='reopen')
+    refuse('STRUCTURED_RECORD_EXACT_TARGET_REQUIRED');
+  const flags=new Map();
+  for(let i=2;i<argv.length;i++){
+    const raw=argv[i];
+    if(typeof raw!=='string'||!raw.startsWith('--'))refuse('STRUCTURED_RECORD_EXACT_TARGET_REQUIRED');
+    const eq=raw.indexOf('=');
+    const key=raw.slice(2,eq<0?undefined:eq);
+    const value=eq<0?argv[++i]:raw.slice(eq+1);
+    if(!['matter','record'].includes(key)||flags.has(key)||typeof value!=='string'||value.startsWith('--'))
+      refuse('STRUCTURED_RECORD_EXACT_TARGET_REQUIRED');
+    flags.set(key,value);
+  }
+  return assertStructuredRecordSelection({matterRef:flags.get('matter'),recordRef:flags.get('record')});
+}
+
+export async function runDataForgeReopen(argv,{openReader=openInstalledAuthorizedHeadlessReader}={}){
+  try{
+    const selection=parseDataForgeReopenArgs(argv);
+    const reader=await openReader();
+    const read=await reopenAuthorizedHeadlessStructuredRecord({...selection,reader});
+    // Record observation is useful but not a cross-client isolation or custody proof.
+    return {...read,state:'PARTIAL',first_red:'CROSS_CLIENT_FRESH_SESSION_ISOLATION_UNQUALIFIED'};
+  }catch(error){
+    const code=String(error?.code||error?.message||'').trim();
+    return {schema:'xiio.cli.dataforge-reopen/v1',state:'BLOCKED',
+      first_red:/^[A-Z][A-Z0-9_]{4,100}$/.test(code)?code:'HEADLESS_RECORD_READ_REFUSED',
+      authority_granted:false,provider_effect:false,writes:0};
+  }
 }
