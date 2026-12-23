@@ -120,6 +120,7 @@ Human registries:
   xi-io registry primitives     Show public SDK primitive catalog
   xi-io dataforge reopen --matter <matter:...> --record <ws:...>
                                  First-party admitted record read; no native session copied
+      [--version-ref REF --record-generation REF --source-lineage-ref REF --payload-digest SHA256]
   xi-io doctor                  Show workspace/Ollama/tool readiness + disk-truth compass
   xi-io status --json           Read-only CLI/compass/Hex/Studio/Inbox status envelope
   xi-io search status            Read local Search runtime status

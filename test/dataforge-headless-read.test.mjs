@@ -104,3 +104,61 @@ test('valid request with unavailable real installed binding stays blocked',async
   assert.equal(result.first_red,'HEADLESS_SESSION_BINDING_UNBOUND');
   assert.equal(result.writes,0);
 });
+
+const pinnedSelection={matterRef,recordRef,versionRef:base.versionRef,recordGeneration:base.recordGeneration,
+  sourceLineageRef:base.sourceLineageRef,payloadDigest:base.payloadDigest};
+test('selected version, generation, lineage and digest are an indivisible exact read target',async()=>{
+  let calls=0;
+  const reader={schema:FRAMEWORK_READER_SCHEMA,reopenSelected:async request=>{
+    calls++;
+    for(const [key,value] of Object.entries(pinnedSelection))assert.equal(request[key],value);
+    assert.equal(request.requireFreshSession,true);
+    assert.equal(request.tenantRef,undefined);
+    assert.equal(request.token,undefined);
+    return base;
+  }};
+  const result=await reopenAuthorizedHeadlessStructuredRecord({...pinnedSelection,reader});
+  assert.equal(result.exact_version_matched,true);
+  assert.equal(result.fresh_session_qualified,false);
+  assert.equal(result.account_isolation_qualified,false);
+  assert.equal(result.provider_effect,false);
+  assert.equal(calls,1);
+  for(const key of ['versionRef','recordGeneration','sourceLineageRef','payloadDigest']){
+    const omitted={...pinnedSelection};delete omitted[key];
+    await assert.rejects(reopenAuthorizedHeadlessStructuredRecord({...omitted,reader}),/STRUCTURED_RECORD_VERSION_TARGET_INCOMPLETE/);
+  }
+  assert.equal(calls,1);
+});
+test('all syntactically valid different-version readbacks refuse when pinned',async()=>{
+  const mismatches={
+    versionRef:'version:sha256:'+'d'.repeat(64),
+    recordGeneration:'generation:sha256:'+'d'.repeat(64),
+    sourceLineageRef:'lineage:sha256:'+'d'.repeat(64),
+    payloadDigest:'sha256:'+'d'.repeat(64),
+  };
+  for(const [key,value] of Object.entries(mismatches)){
+    const reader=wrap({...base,[key]:value});
+    await assert.rejects(reopenAuthorizedHeadlessStructuredRecord({...pinnedSelection,reader}),/HEADLESS_RECORD_VERSION_MISMATCH/);
+  }
+  const latest=await run(wrap({...base,...mismatches}));
+  assert.equal(latest.exact_version_matched,false);
+  assert.equal(latest.state,'READBACK_OBSERVED_NOT_GATE_QUALIFIED');
+});
+test('CLI accepts complete exact version flags, refuses partial flags before opening the owner',async()=>{
+  const prefix=['dataforge','reopen','--matter',matterRef,'--record',recordRef];
+  const four=['--version-ref',base.versionRef,'--record-generation',base.recordGeneration,
+    '--source-lineage-ref',base.sourceLineageRef,'--payload-digest',base.payloadDigest];
+  let opens=0;
+  const openReader=async()=>{opens++;return wrap(base);};
+  for(let end=2;end<four.length;end+=2){
+    const result=await runDataForgeReopen([...prefix,...four.slice(0,end)],{openReader});
+    assert.equal(result.first_red,'STRUCTURED_RECORD_VERSION_TARGET_INCOMPLETE');
+  }
+  assert.equal(opens,0);
+  const result=await runDataForgeReopen([...prefix,...four],{openReader});
+  assert.equal(result.state,'PARTIAL');
+  assert.equal(result.exact_version_matched,true);
+  assert.equal(opens,1);
+  const selector=await runDataForgeReopen(prefix,{openReader});
+  assert.equal(selector.exact_version_matched,false);
+});

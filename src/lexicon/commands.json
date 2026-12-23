@@ -340,7 +340,7 @@
         "#structured-record",
         "#readback"
       ],
-      "purpose": "Request one exact DataForge record using an installed first-party headless session and fresh Ward admission. Never copy native browser session.",
+      "purpose": "Request a DataForge record using an installed first-party headless session and fresh Ward admission. Supply all four version coordinates for exact-version matching; selector-only observation remains partial. Never copy a native browser session.",
       "effect": "READ_ONLY_REQUEST"
     }
   ],

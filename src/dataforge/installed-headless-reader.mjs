@@ -47,17 +47,22 @@ export function parseDataForgeReopenArgs(argv){
   if(!Array.isArray(argv)||argv[0]!=='dataforge'||argv[1]!=='reopen')
     refuse('STRUCTURED_RECORD_EXACT_TARGET_REQUIRED');
   const flags=new Map();
+  const accepted=['matter','record','version-ref','record-generation','source-lineage-ref','payload-digest'];
   for(let i=2;i<argv.length;i++){
     const raw=argv[i];
     if(typeof raw!=='string'||!raw.startsWith('--'))refuse('STRUCTURED_RECORD_EXACT_TARGET_REQUIRED');
     const eq=raw.indexOf('=');
     const key=raw.slice(2,eq<0?undefined:eq);
     const value=eq<0?argv[++i]:raw.slice(eq+1);
-    if(!['matter','record'].includes(key)||flags.has(key)||typeof value!=='string'||value.startsWith('--'))
+    if(!accepted.includes(key)||flags.has(key)||typeof value!=='string'||value.startsWith('--'))
       refuse('STRUCTURED_RECORD_EXACT_TARGET_REQUIRED');
     flags.set(key,value);
   }
-  return assertStructuredRecordSelection({matterRef:flags.get('matter'),recordRef:flags.get('record')});
+  return assertStructuredRecordSelection({
+    matterRef:flags.get('matter'),recordRef:flags.get('record'),
+    versionRef:flags.get('version-ref'),recordGeneration:flags.get('record-generation'),
+    sourceLineageRef:flags.get('source-lineage-ref'),payloadDigest:flags.get('payload-digest'),
+  });
 }
 
 export async function runDataForgeReopen(argv,{openReader=openInstalledAuthorizedHeadlessReader}={}){
