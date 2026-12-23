@@ -4,11 +4,14 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
+import {createInteractiveInputStream,createInteractiveTurnReader} from '../src/cli/interactive-turn-reader.mjs';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readExactBytes } from '../src/io/byte-reader.mjs';
 import { evaluateAgentResponseRealization } from '../src/evaluation/tool-verb-fidelity.mjs';
 import { startLocalAgentServer } from '../src/cli/local-agent-http.mjs';
+import {resolveSdkReceivingGeneration} from '../src/install/installer-dependency-binding-client.mjs';
 import { requireLoopbackUrl } from '../src/mcp/stdio-tool-server.mjs';
 import { commandCatalog } from '../src/lexicon/baseline-commands.mjs';
 import { resolveLexiconCommand } from '../src/lexicon/resolve-token.mjs';
@@ -48,12 +51,9 @@ const MAX_ONCE_INPUT_BYTES = 65_536;
    direct one) must pass the same shared ROTFL lifecycle admission before any
    effectful tool runs; otherwise this file is a side door around it. */
 function sdkSourceGeneration() {
-  const root = fileURLToPath(new URL('..', import.meta.url));
-  const git = spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding:'utf8', timeout:5000 });
-  if (git.status === 0 && String(git.stdout || '').trim()) return String(git.stdout).trim();
-  const version = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
-  return `sdk-package:${version}`;
+  return resolveSdkReceivingGeneration({sdkRoot:fileURLToPath(new URL('..',import.meta.url))}).generation;
 }
+
 export function effectGate() {
   if (!execute) return { ok:false, state:'BLOCKED', reason:'START_WITH_XI_CHAT_EXECUTE' };
   const admission = requireRotflMutationAdmission({ current_source_generation: sdkSourceGeneration() });
@@ -131,7 +131,7 @@ async function run(command, args = []) {
 const tools=[
  {type:'function',function:{name:'list_workspace_files',description:'List bounded files and directories inside the current workspace. Read-only.',parameters:{type:'object',properties:{path:{type:'string'},max_results:{type:'integer'}}}}},
  {type:'function',function:{name:'search_workspace_text',description:'Search bounded text files inside the current workspace for a literal string. Read-only.',parameters:{type:'object',required:['query'],properties:{query:{type:'string'},path:{type:'string'},max_results:{type:'integer'}}}}},
- {type:'function',function:{name:'read_workspace_text_file',description:'Read one text file inside the current workspace. Read-only.',parameters:{type:'object',required:['path'],properties:{path:{type:'string'}}}}},
+ {type:'function',function:{name:'read_workspace_text_file',description:'Read bounded UTF-8 lines in the current workspace. Use line and limit for pagination; inspect next_line and truncated. Read-only.',parameters:{type:'object',additionalProperties:false,required:['path'],properties:{path:{type:'string'},line:{type:'integer',minimum:1},limit:{type:'integer',minimum:1,maximum:400}}}}},
  {type:'function',function:{name:'read_workspace_git',description:'Read current workspace git state with a bounded read-only git verb: status, diff, log, show, rev-parse, or branch.',parameters:{type:'object',required:['operation'],properties:{operation:{type:'string',enum:['status','diff','log','show','rev-parse','branch']},args:{type:'array',items:{type:'string'}}}}}},
  {type:'function',function:{name:'read_local_runtime_status',description:'Read current xi-io workspace, Ollama model/readiness, execution mode, and available native tools. Read-only.',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'list_xiio_registry',description:'Read xi-io command, ACK, SDK callable, primitive, or local-tool registry. Read-only and grants no authority.',parameters:{type:'object',required:['kind'],properties:{kind:{type:'string',enum:['commands','ack','sdk','primitives','tools']}}}}},
@@ -141,6 +141,28 @@ const tools=[
  {type:'function',function:{name:'run_workspace_command',description:'Run one bounded validation command in the current workspace. Interpreters are syntax-check only; arbitrary scripts are denied. Requires --execute.',parameters:{type:'object',required:['command'],properties:{command:{type:'string'},args:{type:'array',items:{type:'string'}}}}}}
 ];
 const toolNames=tools.map((entry)=>entry.function.name);
+const LOCAL_READ_MAX_SOURCE_BYTES=64*1024, LOCAL_READ_MAX_CONTEXT_BYTES=4096;
+export async function boundedWorkspaceRead(a){
+ const line=a.line??1,limit=a.limit??200;
+ if(!Number.isSafeInteger(line)||line<1||!Number.isSafeInteger(limit)||limit<1||limit>400)throw Error('WORKSPACE_READ_ARGUMENT_INVALID');
+ const candidate=target(a.path), actual=await fsp.realpath(candidate), relative=path.relative(cwd,actual);
+ if(!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw Error('WORKSPACE_READ_SYMLINK_ESCAPE_DENIED');
+ const before=await fsp.stat(actual,{bigint:true});
+ if(!before.isFile()||before.size>BigInt(LOCAL_READ_MAX_SOURCE_BYTES))throw Error('WORKSPACE_READ_TARGET_TOO_LARGE_OR_NOT_FILE');
+ const {bytes:buf}=readExactBytes(actual,{length:Number(before.size)});
+ const after=await fsp.stat(actual,{bigint:true});
+ if(before.dev!==after.dev||before.ino!==after.ino||before.size!==after.size||before.mtimeNs!==after.mtimeNs||await fsp.realpath(candidate)!==actual)throw Error('WORKSPACE_READ_TARGET_CHANGED');
+ const raw=new TextDecoder('utf-8',{fatal:true}).decode(buf),lines=raw.split(/\r?\n/),out=[];
+ let i=line-1,bytes=0;
+ if(i>=lines.length)throw Error('WORKSPACE_READ_LINE_OUT_OF_RANGE');
+ while(i<lines.length&&out.length<limit){
+   const n=Buffer.byteLength(lines[i],'utf8')+(out.length?1:0);
+   if(bytes+n>LOCAL_READ_MAX_CONTEXT_BYTES){if(!out.length)throw Error('WORKSPACE_READ_LINE_EXCEEDS_CONTEXT_BUDGET');break;}
+   out.push(lines[i++]);bytes+=n;
+ }
+ return {content:out.join('\n'),path:a.path,line,lines_read:out.length,total_lines:lines.length,source_bytes:buf.length,context_bytes:bytes,next_line:i<lines.length?i+1:null,truncated:i<lines.length,source_sha256:createHash('sha256').update(buf).digest('hex')};
+}
+
 
 export function localToolCatalog() {
   return {
@@ -211,6 +233,7 @@ function printInteractiveHelp() {
     '  /workspace   current directory, model, mode, Ollama state',
     '  /tools       local files/git/runtime + xi-io registry/ACK tool surface',
     '  /commands    ACK/baseline/cadence command registry',
+    '  /registry    local-only alias for /commands',
     '  /ack         ACK command subset',
     '  /model       selected local Ollama model',
     '  /models      installed Ollama models',
@@ -436,7 +459,7 @@ async function runXiioCliCommand(a={}) {
 async function tool(name,a={}) {
   if(name==='list_workspace_files') return listWorkspaceFiles(a);
   if(name==='search_workspace_text') return searchWorkspaceText(a);
-  if(name==='read_workspace_text_file') return {content:await fsp.readFile(target(a.path),'utf8')};
+  if(name==='read_workspace_text_file') return boundedWorkspaceRead(a);
   if(name==='read_workspace_git') return readWorkspaceGit(a);
   if(name==='read_local_runtime_status') return localRuntimeStatus();
   if(name==='list_xiio_registry') return readXiioRegistry(String(a.kind||''));
@@ -479,9 +502,9 @@ async function chat(messages,{signal}={}){
   for(let spin=0;spin<6;spin++){
     if(signal?.aborted) throw new Error('TURN_ABORTED');
     const bound=signal?AbortSignal.any([signal,AbortSignal.timeout(300000)]):AbortSignal.timeout(300000);
-    const res=await fetch(ollamaEndpoint('/api/chat'),{redirect:'error',method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model,messages,tools,stream:false}),signal:bound});
+    const res=await fetch(ollamaEndpoint('/api/chat'),{redirect:'error',method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model,messages,tools,stream:false,options:{num_predict:256}}),signal:bound});
     if(!res.ok) throw new Error('OLLAMA_HTTP_'+res.status);
-    const body=await res.json(), msg=body.message||{}; messages.push(msg);
+    const body=await res.json(), msg=body.message||{}; if(body.done_reason==='length')throw Error('LOCAL_MODEL_OUTPUT_BUDGET_EXHAUSTED'); messages.push(msg);
     if(!msg.tool_calls?.length) {
       const realization=evaluateAgentResponseRealization({
         responseText:msg.content||'',
@@ -503,7 +526,7 @@ async function chat(messages,{signal}={}){
       messages.push({role:'tool',content});
     }
   }
-  throw new Error('TOOL_SPIN_LIMIT');
+  throw new Error('REALIZATION_OR_TOOL_SPIN_LIMIT');
 }
 
 async function readOneShotInput() {
@@ -586,7 +609,9 @@ export async function main(){
     return;
   }
   const runtime=await localRuntimeStatus();
-  const rl=readline.createInterface({input:process.stdin,output:process.stdout});
+  const rawInput=createInteractiveInputStream(process.stdin);
+  const rl=readline.createInterface({input:rawInput,output:process.stdout,terminal:process.stdin.isTTY});
+  const turnReader=createInteractiveTurnReader(rl,{rawInputStream:rawInput});
   process.stdout.write([
     '',
     'xi-io local operator',
@@ -595,17 +620,28 @@ export async function main(){
     `Ollama: ${runtime.ollama_state}`,
     `Mode: ${execute?'BOUNDED EXECUTION':'PREVIEW / READ-ONLY'}`,
     'Prompt: xi>',
-    'Type /help for commands.',
+    'Type /help for commands. Use <<< then >>> to submit a multiline paste.',
     '',
   ].join('\n'));
   try{
     while(true){
-      const input=(await rl.question('xi> ')).trim();
-      if(!input)continue;
+      rl.setPrompt('xi> ');
+      rl.prompt();
+      const turn=await turnReader.nextTurn();
+      if(turn===null)break;
+      if(turn.error){console.error(`\nXIIO_CLI_BLOCKED=${turn.error}\n`);continue;}
+      const input=turn.framed?turn.text:turn.text.trim();
+      if(!input.trim())continue;
+      if(!turn.framed){
       if(input==='/exit'||input==='/quit')break;
       if(input==='/help'){printInteractiveHelp();continue;}
       if(input==='/tools'){printHumanRegistry('tools');continue;}
-      if(input==='/commands'||input==='/registry'){printHumanRegistry('commands');continue;}
+      if(input==='/registry'){
+        console.log('Local SDK catalog (read-only). Authenticated portfolio lookup and AI Mail custody were not checked.');
+        printHumanRegistry('commands');
+        continue;
+      }
+      if(input==='/commands'){printHumanRegistry('commands');continue;}
       if(input==='/ack'){printHumanRegistry('ack');continue;}
       if(input==='/model'){console.log(`model=${model} ollama=${ollama}`);continue;}
       if(input==='/models'){
@@ -635,6 +671,7 @@ export async function main(){
         console.log('session=cleared');
         continue;
       }
+      }
       messages.push({role:'user',content:input});
       try{
         console.log('\n'+await chat(messages)+'\n');
@@ -643,7 +680,7 @@ export async function main(){
         console.error(`\nXIIO_CLI_BLOCKED=${e.message}\n`);
       }
     }
-  } finally{rl.close();}
+  } finally{rl.close();process.stdin.unpipe(rawInput);rawInput.destroy();process.stdin.pause();}
 }
 
 if(import.meta.url===new URL(`file://${process.argv[1]}`).href) main();

@@ -24,6 +24,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {resolveSdkReceivingGeneration} from '../install/installer-dependency-binding-client.mjs';
 
 export const LOCAL_AGENT_HTTP_SCHEMA = 'xiio.cli.local-agent-http/v1';
 export const MAX_TURN_BYTES = 65_536;
@@ -90,7 +91,9 @@ export function readInstalledSdkGeneration({
   if (loadedDoor !== installedDoor) {
     return { ok: false, first_red: 'DOOR_MODULE_NOT_FROM_INSTALLED_SDK', sdk_root: sdkRoot, loadedDoor, installedDoor };
   }
-  return { ok: true, first_red: null, sdk_root: sdkRoot, agent: agentResolved };
+  const verified=resolveSdkReceivingGeneration({sdkRoot,home,requireInstalled:true});
+  if(!verified.ok)return verified;
+  return {...verified,agent:agentResolved};
 }
 
 /** Decide whether a request may reach the agent. Pure, so it is tested alone. */
@@ -182,6 +185,9 @@ export function startLocalAgentServer({
       return { ok: false, first_red: 'INSTALLED_GENERATION_OBSERVER_FAILED' };
     }
   };
+  const installedProof = value=>value?.ok===true&&value.custody_verified===true&&value.source_checkout===false&&
+    /^[a-f0-9]{40}$/.test(value.generation||'')&&/^[a-f0-9]{64}$/.test(value.binding_sha256||'')&&
+    value.authority_granted===false&&value.provider_effect===false;
   let busy = false;
   const server = http.createServer(async (req, res) => {
     const bound = server.address()?.port ?? port;
@@ -193,10 +199,10 @@ export function startLocalAgentServer({
         const observed = await status();
         const modelReady = observed?.ollama_state === 'READY_MODEL_PRESENT';
         const generation = installedGeneration();
-        const installedOk = generation.ok === true;
+        const installedOk = installedProof(generation);
         const runtimeOk = modelReady && installedOk;
         const firstRed = !installedOk
-          ? generation.first_red
+          ? (generation.first_red || 'INSTALLED_GENERATION_PROOF_INCOMPLETE')
           : (modelReady ? null : 'OLLAMA_MODEL_NOT_READY');
         return send(res, 200, {
           ...observed,
@@ -207,6 +213,7 @@ export function startLocalAgentServer({
           service_process_pid: process.pid,
           ollama_model_ready: modelReady,
           installed_sdk_generation_verified: installedOk,
+          installed_sdk_generation:installedOk?generation.generation:null,
           installed_sdk_root: generation.sdk_root || null,
           runtime_verified: runtimeOk,
           native_receipt_state: installedOk
@@ -222,7 +229,7 @@ export function startLocalAgentServer({
          stale/uninstalled checkout. Tool-level lifecycle admission still gates
          individual effects after this runtime-identity boundary passes. */
       const generation = installedGeneration();
-      if (generation.ok !== true) {
+      if (!installedProof(generation)) {
         return send(res, 503, {
           schema: LOCAL_AGENT_HTTP_SCHEMA,
           state: 'BLOCKED',

@@ -6,19 +6,22 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {resolveSdkReceivingGeneration} from '../src/install/installer-dependency-binding-client.mjs';
 const sourceUrl=new URL('../src/cli/local-agent-http.mjs',import.meta.url);
 const source=fs.readFileSync(sourceUrl,'utf8');
 const owner=process.env.EXPECTED_HTTP_OWNER||'198';
 assert.ok(['198','179'].includes(owner));
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 const tick=()=>new Promise(r=>setImmediate(r));
+// Labelled test-only runtime observation: the actual native binding regression is separate.
+const fixtureProof=()=>({ok:true,first_red:null,generation:'a'.repeat(40),binding_sha256:'b'.repeat(64),custody_verified:true,source_checkout:false,authority_granted:false,provider_effect:false});
 async function fixture({timeout=1000,throwTurn=false}={}){
  let listener;const server={address(){return {port:3109};},once(){return this;},listen(_port,_host,ready){ready();}};
  const context=vm.createContext({Buffer,process,console,AbortController,setTimeout,clearTimeout});
- const imports={'node:http':{default:{createServer(fn){listener=fn;return server;}}},'node:fs':{default:fs},'node:fs/promises':{default:fsp},'node:os':{default:os},'node:path':{default:path},'node:url':{fileURLToPath}};
+ const imports={'node:http':{default:{createServer(fn){listener=fn;return server;}}},'node:fs':{default:fs},'node:fs/promises':{default:fsp},'node:os':{default:os},'node:path':{default:path},'node:url':{fileURLToPath},'../install/installer-dependency-binding-client.mjs':{resolveSdkReceivingGeneration}};
  const module=new vm.SourceTextModule(source,{context,identifier:sourceUrl.href,initializeImportMeta(meta){meta.url=sourceUrl.href;}});
  await module.link(name=>{const values=imports[name];assert.ok(values,name);return new vm.SyntheticModule(Object.keys(values),function(){for(const [k,v]of Object.entries(values))this.setExport(k,v);},{context});});await module.evaluate();
- const turn=deferred();let calls=0,active=0,maxActive=0,generation={ok:true},lastOptions,statusThrows=false;const requests=[];
+ const turn=deferred();let calls=0,active=0,maxActive=0,generation=fixtureProof(),lastOptions,statusThrows=false;const requests=[];
  await module.namespace.startLocalAgentServer({port:3109,turnTimeoutMs:timeout,handleTurn:async(_message,options)=>{calls++;active++;lastOptions=options;maxActive=Math.max(maxActive,active);try{if(throwTurn)throw Error('TURN_FAILED');await turn.promise;return 'fixture reply';}finally{active--;}} ,status:async()=>{if(statusThrows)throw Error('STATUS_FAILED');return {};},observeInstalledGeneration:()=>generation});
  function call({body={message:'hello'},raw=null,bodyError=null,method='POST',url='/v1/turn',headers={}}={}){
   const entered=deferred(),release=deferred();let reads=0;
@@ -40,7 +43,7 @@ test('status and UI requests cannot release another pending body slot',async()=>
 test('failed status request cannot release another pending body slot',async()=>{const f=await fixture();try{const a=f.call();await a.entered.promise;f.statusThrows=true;assert.equal((await f.immediate({method:'GET',url:'/v1/status'})).res.status,500);await expectBusy(f);}finally{await f.cleanup();}});
 test('foreign admission refusal cannot release an active slot',async()=>{const f=await fixture();try{const a=f.call();await a.entered.promise;assert.equal((await f.immediate({headers:{origin:'https://foreign.invalid'}})).res.status,403);await expectBusy(f);}finally{await f.cleanup();}});
 test('32 overlapping callers still dispatch at most one turn',async()=>{const f=await fixture();try{const a=f.call();await a.entered.promise;const rest=Array.from({length:31},()=>f.call());a.release.resolve();for(const r of rest)r.release.resolve();await tick();assert.equal(f.calls,1);assert.equal(f.maxActive,1);assert.equal(rest.filter(r=>r.res.status===409).length,31);}finally{await f.cleanup();}});
-if(owner==='198')test('installed-generation refusal does not release an admitted caller slot',async()=>{const f=await fixture();try{const a=f.call();await a.entered.promise;f.generation={ok:false,first_red:'FIXTURE_STALE'};const b=await f.immediate();assert.equal(b.res.status,503);assert.equal(b.res.body.reason,'INSTALLED_GENERATION_REQUIRED');assert.equal(b.reads,0);f.generation={ok:true};await expectBusy(f);}finally{await f.cleanup();}});
+if(owner==='198')test('installed-generation refusal does not release an admitted caller slot',async()=>{const f=await fixture();try{const a=f.call();await a.entered.promise;f.generation={ok:false,first_red:'FIXTURE_STALE'};const b=await f.immediate();assert.equal(b.res.status,503);assert.equal(b.res.body.reason,'INSTALLED_GENERATION_REQUIRED');assert.equal(b.reads,0);f.generation=fixtureProof();await expectBusy(f);}finally{await f.cleanup();}});
 if(owner==='179'){
  test('validated conversation context is still passed to the handler',async()=>{const f=await fixture();try{f.turn.resolve();const r=await f.immediate({body:{message:'hello',conversation_ref:'thread:fixture',context:[{role:'user',content:'prior'}]}});assert.equal(r.res.status,200);assert.equal(f.lastOptions.conversationRef,'thread:fixture');assert.equal(JSON.stringify(f.lastOptions.context),JSON.stringify([{role:'user',content:'prior'}]));}finally{await f.cleanup();}});
  test('invalid conversation reference releases only its rejected request slot',async()=>{const f=await fixture();try{const r=await f.immediate({body:{message:'hello',conversation_ref:'bad space'}});assert.equal(r.res.status,400);assert.equal(r.res.body.reason,'CONVERSATION_REF_INVALID');assert.equal(f.calls,0);f.turn.resolve();assert.equal((await f.immediate()).res.status,200);}finally{await f.cleanup();}});
@@ -61,3 +64,5 @@ for (const value of ['false', 'true', 1]) {
     } finally { await f.cleanup(); }
   });
 }
+
+test('path-only boolean positive cannot admit a turn or verify generation',async()=>{const f=await fixture();try{f.generation={ok:true,sdk_root:'/fixture/sdk'};f.turn.resolve();const status=await f.immediate({method:'GET',url:'/v1/status'});assert.equal(status.res.body.installed_sdk_generation_verified,false);assert.equal(status.res.body.first_red,'INSTALLED_GENERATION_PROOF_INCOMPLETE');assert.equal((await f.immediate()).res.status,503);assert.equal(f.calls,0);}finally{await f.cleanup();}});

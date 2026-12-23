@@ -28,7 +28,7 @@ let release;
 const server = await startLocalAgentServer({
   port: 0,
   uiDir: ui,
-  observeInstalledGeneration: () => ({ ok: true, first_red: null, sdk_root: '/fixture/sdk', agent: '/fixture/sdk/bin/xi-local-agent.mjs' }),
+  observeInstalledGeneration: () => ({ ok: true, first_red: null, sdk_root: '/fixture/sdk', agent: '/fixture/sdk/bin/xi-local-agent.mjs', generation:'a'.repeat(40), binding_sha256:'b'.repeat(64), custody_verified:true, source_checkout:false, provider_effect:false, authority_granted:false }),
   status: async () => ({ model: 'fixture', execution: 'PREVIEW', ollama_state: 'NOT_CALLED' }),
   handleTurn: async (message) => {
     turns.push(message);
@@ -106,12 +106,13 @@ try {
 /* Installed-generation boundary: status/UI stay diagnostic, but a stale or
    uninstalled process cannot send a turn into the agent at all. */
 let unverifiedTurns = 0;
+let fixtureObservation={ok:false,first_red:'PROCESS_NOT_FROM_INSTALLED_SDK'};
 const unverifiedUi = fs.mkdtempSync(path.join(os.tmpdir(), 'xiio-door-unverified-ui-'));
 fs.writeFileSync(path.join(unverifiedUi, 'index.html'), '<!doctype html><title>recovery</title>');
 const unverified = await startLocalAgentServer({
   port: 0,
   uiDir: unverifiedUi,
-  observeInstalledGeneration: () => ({ ok: false, first_red: 'PROCESS_NOT_FROM_INSTALLED_SDK' }),
+  observeInstalledGeneration: () => fixtureObservation,
   status: async () => ({ model: 'fixture', execution: 'BOUNDED', ollama_state: 'READY_MODEL_PRESENT' }),
   handleTurn: async (message) => { unverifiedTurns += 1; return `echo:${message}`; },
 });
@@ -150,6 +151,13 @@ try {
   assert.equal(blocked.json.provider_effect, false);
   assert.equal(blocked.json.authority_granted, false);
   assert.equal(unverifiedTurns, 0, 'unverified runtime never reaches handleTurn');
+  // A path-only positive is not proof; no actual Installer grant is synthesized.
+  fixtureObservation={ok:true,first_red:null,sdk_root:'/fixture/sdk'};
+  const pathOnly=await unverifiedRequest({url:'/v1/status'});
+  assert.equal(pathOnly.json.installed_sdk_generation_verified,false);
+  assert.equal(pathOnly.json.first_red,'INSTALLED_GENERATION_PROOF_INCOMPLETE');
+  assert.equal((await unverifiedRequest({method:'POST',url:'/v1/turn',body:JSON.stringify({message:'read workspace'})})).status,503);
+  assert.equal(unverifiedTurns,0);
 } finally {
   unverified.close();
   fs.rmSync(unverifiedUi, { recursive: true, force: true });
@@ -195,7 +203,7 @@ let settle;
 const slow = await startLocalAgentServer({
   port: 0,
   turnTimeoutMs: 100,
-  observeInstalledGeneration: () => ({ ok: true, first_red: null, sdk_root: '/fixture/sdk', agent: '/fixture/sdk/bin/xi-local-agent.mjs' }),
+  observeInstalledGeneration: () => ({ ok: true, first_red: null, sdk_root: '/fixture/sdk', agent: '/fixture/sdk/bin/xi-local-agent.mjs', generation:'a'.repeat(40), binding_sha256:'b'.repeat(64), custody_verified:true, source_checkout:false, provider_effect:false, authority_granted:false }),
   status: async () => ({ model: 'fixture' }),
   handleTurn: async (message, { signal } = {}) => {
     if (message !== 'stuck') return `echo:${message}`;

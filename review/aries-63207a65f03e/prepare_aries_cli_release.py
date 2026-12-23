@@ -92,6 +92,77 @@ def prepare(root: Path, candidate: bytes, receipt: dict, installed_root: Path, s
         # Partial staging is explicitly not considered a qualified payload.
         raise
 
+
+# Current whole-SDK receiving candidate. The historical one-file donor above is
+# deliberately unchanged: its target-specific selector is not source custody.
+# A Publisher release lock authenticates generation and the actual Installer
+# binding. No selector, service start, or provider authority is created here.
+def prepare_whole_sdk_source(root: Path, repository: Path, generation: str, *, test_fixture: bool=False) -> tuple[dict, dict]:
+    must(sys.platform == 'linux', 'WHOLE_SDK_LINUX_SOURCE_ONLY')
+    must(re.fullmatch(r'[0-9a-f]{40}', generation) is not None, 'SDK_EXACT_ACCEPTED_GENERATION_REQUIRED')
+    must(root.is_absolute() and root.resolve() == root and not root.exists(), 'SDK_STAGE_NEW_ABSOLUTE_REQUIRED')
+    must(root != Path('/') and BASE.resolve() not in root.parents and root != BASE.resolve(), 'STAGE_MUST_BE_OUTSIDE_INSTALLED_TREE')
+    repository = repository.resolve(strict=True)
+    must(repository != root and repository not in root.parents, 'SOURCE_AND_STAGE_MUST_BE_SEPARATE')
+    def git(*args: str) -> bytes:
+        result=subprocess.run(['git','-C',str(repository),*args],capture_output=True,check=True,timeout=30)
+        return result.stdout
+    must(git('rev-parse','--verify',generation+'^{commit}').decode().strip() == generation, 'SDK_COMMIT_NOT_FOUND')
+    tree=git('rev-parse',generation+'^{tree}').decode().strip()
+    inventory=git('ls-tree','-r','-z',generation,'--','bin','src','package.json').split(b'\0')
+    rows=[]; exports={}; seen=set(); total=0
+    names={'bin/xi.mjs':'sdk_cli_module','bin/xi-local-agent.mjs':'local_agent_entrypoint_module',
+           'src/install/local-agent-service.mjs':'local_agent_service_module','package.json':'sdk_package_manifest'}
+    for item in inventory:
+        if not item: continue
+        metadata,raw=item.split(b'\t',1); mode,kind,blob=metadata.decode('ascii').split(); relative=raw.decode('utf-8')
+        parts=Path(relative).parts
+        must(kind=='blob' and mode in {'100644','100755'} and not Path(relative).is_absolute() and '..' not in parts, 'SDK_RUNTIME_TREE_UNSAFE')
+        must(relative=='package.json' or parts[0] in {'bin','src'}, 'SDK_RUNTIME_PATH_UNEXPECTED')
+        must(relative not in seen and not '\\' in relative and not '\n' in relative and not '\r' in relative, 'SDK_RUNTIME_PATH_DUPLICATE_OR_UNSAFE')
+        seen.add(relative)
+        data=git('cat-file','blob',blob)
+        must(hashlib.sha1(('blob %d\0'%len(data)).encode()+data).hexdigest()==blob, 'SDK_RUNTIME_BLOB_MISMATCH')
+        total+=len(data); must(total<=64*1024*1024 and len(seen)<=4096, 'SDK_RUNTIME_PAYLOAD_BOUNDS')
+        if relative=='package.json': must(json.loads(data).get('name')=='@xi-io/sdk', 'SDK_PACKAGE_IDENTITY_MISMATCH')
+        destination=f'xi-io/cli/releases/{generation}/{relative}'
+        rows.append((relative,data,{'source':f'generation/{relative}','sha256':sha(data),'size':len(data),
+                     'destination_scope':'xdg_data','destination':destination,'mode':mode[-4:],'overwrite':'fail'}))
+        field=names.get(relative,'sdk_file_'+str(len(rows)-1))
+        must(field not in exports,'SDK_EXPORT_DUPLICATE')
+        exports[field]={'destination_scope':'xdg_data','destination':destination}
+    must(len(rows)>0 and set(names).issubset(seen),'SDK_RUNTIME_CLOSURE_INCOMPLETE')
+    # Do not claim a host-specific current selector or receipt without its owner.
+    root.mkdir(mode=0o700)
+    for relative,data,row in rows:
+        target=root/'payload'/row['source']; target.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+        with target.open('xb') as handle: handle.write(data)
+        target.chmod(int(row['mode'],8))
+    manifest={'schema_version':'xiio-installer-product-manifest-v1','profile_id':'xiio-native-cli:whole-sdk-receiving-fixture' if test_fixture else 'xiio-native-cli:unified-order7',
+              'product_id':'xiio-native-cli','display_name':'XI-IO SDK local-agent runtime','version':generation,
+              'channel':'fixture' if test_fixture else 'stable','fixture':test_fixture,'payload':[row for _,_,row in rows]}
+    descriptor={'schema':'xiio.installer-dependency-descriptor/v1','product_id':manifest['product_id'],
+                'dependency_id':'xiio-local-agent','owner_repo':'Vado42-chris/xi-io-sdk','accepted_generation':generation,
+                'runtime_exports':exports}
+    for filename,value in [('manifest.json',manifest),('dependency-descriptor.json',descriptor)]:
+        with (root/filename).open('x',encoding='utf-8') as handle: json.dump(value,handle,indent=2);handle.write('\n')
+    print(json.dumps({'state':'STAGED_SOURCE_ONLY','source_generation':generation,'source_tree':tree,'payload_rows':len(rows),
+                      'payload_bytes':total,'runtime_exports':len(exports),'manifest':str(root/'manifest.json'),
+                      'descriptor':str(root/'dependency-descriptor.json'),'selector_materialized':False,
+                      'installer_apply_performed':False,'provider_effect':False,'effect_authority':False}))
+    return manifest,descriptor
+
+def whole_sdk_main() -> int:
+    ap=argparse.ArgumentParser(description='Prepare existing SDK local-agent source package only; no selector or service activation')
+    ap.add_argument('--whole-sdk-source',action='store_true',required=True)
+    ap.add_argument('--source-repo',type=Path,required=True)
+    ap.add_argument('--accepted-generation',required=True)
+    ap.add_argument('--stage',type=Path,required=True)
+    ap.add_argument('--test-fixture',action='store_true',help='label a disposable test custody package; not a publication')
+    args=ap.parse_args()
+    prepare_whole_sdk_source(args.stage,args.source_repo,args.accepted_generation,test_fixture=args.test_fixture)
+    return 0
+
 def main() -> int:
     ap=argparse.ArgumentParser()
     ap.add_argument('--stage',type=Path,required=True,help='new, nonexisting staging directory outside live xi-io release tree')
@@ -119,7 +190,7 @@ def main() -> int:
     print(json.dumps({'state':'STAGED_VERIFIED_AND_PLANNED_ONLY','candidate_sha256':NEW_AGENT_SHA,'predecessor_sha256':OLD_AGENT_SHA,'new_generation':NEW,'payload_rows':len(manifest['payload']),'selector_sha256':manifest['payload'][-1]['sha256'],'manifest':str(manifest_file),'old_receipt_unchanged':True,'installer_apply_performed':False},indent=2))
     return 0
 if __name__ == '__main__':
-    try: raise SystemExit(main())
+    try: raise SystemExit(whole_sdk_main() if '--whole-sdk-source' in sys.argv[1:] else main())
     except Exception as error:
         print(f'BLOCKED: {error}',file=sys.stderr)
         raise SystemExit(2)

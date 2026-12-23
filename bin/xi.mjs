@@ -22,6 +22,7 @@ import { compileFlatpackContinuationPlan } from '../src/cadence/flatpack-continu
 import { compileMiniPromptStack, applyMiniPromptReceipt } from '../src/cadence/mini-prompt-stack.mjs';
 import { compileStudioHeadlessTopology, compileStudioRoster } from '../src/install/studio-headless-topology.mjs';
 import { compileLocalAgentServiceUnit } from '../src/install/local-agent-service.mjs';
+import {resolveSdkReceivingGeneration} from '../src/install/installer-dependency-binding-client.mjs';
 import { compileWorkEgressProjection } from '../src/work/egress.mjs';
 import { normalizeBaselineCommand, commandCatalog } from '../src/lexicon/baseline-commands.mjs';
 import { validateRotflDistributedAck, attachRotflContextToAckSet } from '../src/acks/distributed.mjs';
@@ -309,10 +310,7 @@ function writeOutput(value, out) {
 }
 
 function resolveSdkGeneration() {
-  const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-  const git=spawnSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8',timeout:5000});
-  if(git.status===0 && String(git.stdout||'').trim()) return String(git.stdout).trim();
-  return `sdk-package:${SDK_VERSION}`;
+  return resolveSdkReceivingGeneration({sdkRoot:path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')}).generation;
 }
 
 function enforceRuntimeOor(argv) {

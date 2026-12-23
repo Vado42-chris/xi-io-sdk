@@ -1,4 +1,7 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import {createHash} from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -354,4 +357,102 @@ export async function importVerifiedInstallerDependencyModule({
     provider_effect:false,
     effect_authority:false,
   });
+}
+// A packaged local-agent must join the existing native Installer binding; a
+// version string, selector alone, or ambient Git parent is not source identity.
+const SDK_LOCAL_AGENT_DEPENDENCY='xiio-local-agent';
+const SDK_LOCAL_AGENT_OWNER='Vado42-chris/xi-io-sdk';
+function sdkGenerationRef(value){return typeof value==='string'&&/^[a-f0-9]{40}$/.test(value)}
+function privateRegular(file,{executable=false}={}){
+  const st=fs.lstatSync(file);
+  if(!st.isFile()||st.isSymbolicLink()||fs.realpathSync(file)!==file||
+     (typeof process.getuid==='function'&&st.uid!==process.getuid())||
+     (executable?((st.mode&0o022)!==0||(st.mode&0o100)===0):((st.mode&0o077)!==0)))
+    fail('SDK_LOCAL_AGENT_PRIVATE_CUSTODY_INVALID');
+  return st;
+}
+export function readVerifiedInstallerDependencyBindingSync({
+  binding_receipt_path,expected_dependency_id,expected_owner_repo,expected_generation,installer_bin,timeout_ms=15000,
+}={}){
+  const receipt=text(binding_receipt_path,'INSTALLER_DEPENDENCY_RECEIPT_PATH_REQUIRED',4096);
+  const dependencyId=text(expected_dependency_id,'INSTALLER_DEPENDENCY_ID_REQUIRED',128);
+  const ownerRepo=text(expected_owner_repo,'INSTALLER_DEPENDENCY_OWNER_REQUIRED',256);
+  const generation=text(expected_generation,'INSTALLER_DEPENDENCY_GENERATION_REQUIRED',64);
+  if(!REF.test(dependencyId)||!REPO.test(ownerRepo)||!GENERATION.test(generation))fail('INSTALLER_DEPENDENCY_EXPECTATION_INVALID');
+  if(!path.isAbsolute(receipt)||path.resolve(receipt)!==receipt)fail('INSTALLER_DEPENDENCY_RECEIPT_PATH_NOT_ABSOLUTE');
+  if(typeof installer_bin!=='string'||!path.isAbsolute(installer_bin)||path.resolve(installer_bin)!==installer_bin)fail('SDK_LOCAL_AGENT_NATIVE_INSTALLER_REQUIRED');
+  if(!Number.isSafeInteger(timeout_ms)||timeout_ms<1000||timeout_ms>60000)fail('INSTALLER_DEPENDENCY_TIMEOUT_INVALID');
+  privateRegular(installer_bin,{executable:true});
+  const run=spawnSync(installer_bin,['verify-dependency-binding',receipt,dependencyId,ownerRepo,generation],{
+    shell:false,encoding:'utf8',timeout:timeout_ms,maxBuffer:MAX_OUTPUT_BYTES,
+  });
+  if(run.error||run.signal||run.status!==0)fail('INSTALLER_DEPENDENCY_VERIFICATION_REFUSED');
+  let parsed;try{parsed=JSON.parse(run.stdout)}catch{fail('INSTALLER_DEPENDENCY_VERIFIER_JSON_INVALID')}
+  const verified=stableProjection(parsed,{dependencyId,ownerRepo,generation});
+  if(verified.binding_receipt_path!==receipt)fail('INSTALLER_DEPENDENCY_RECEIPT_PATH_MISMATCH');
+  privateRegular(receipt);
+  if(createHash('sha256').update(fs.readFileSync(receipt)).digest('hex')!==verified.binding_sha256)fail('INSTALLER_DEPENDENCY_RECEIPT_DRIFT');
+  return verified;
+}
+function installedTreeFiles(root){
+  const expected=[];
+  function walk(directory){
+    for(const name of fs.readdirSync(directory)){
+      const absolute=path.join(directory,name),st=fs.lstatSync(absolute);
+      if(st.isSymbolicLink())fail('SDK_LOCAL_AGENT_RUNTIME_LINK_REFUSED');
+      if(st.isDirectory())walk(absolute);
+      else if(st.isFile())expected.push(absolute);
+      else fail('SDK_LOCAL_AGENT_RUNTIME_NOT_REGULAR');
+      if(expected.length>4096)fail('SDK_LOCAL_AGENT_RUNTIME_CLOSURE_TOO_LARGE');
+    }
+  }
+  const top=fs.readdirSync(root).sort();
+  if(top.join('\0')!==['bin','package.json','src'].join('\0'))fail('SDK_LOCAL_AGENT_RUNTIME_CLOSURE_UNBOUND');
+  walk(root);
+  return expected.sort();
+}
+export function resolveSdkReceivingGeneration({
+  sdkRoot,home=os.homedir(),env=process.env,requireInstalled=false,
+}={}){
+  const blocked=first_red=>Object.freeze({ok:false,first_red,generation:null,authority_granted:false,provider_effect:false});
+  try{
+    if(typeof sdkRoot!=='string'||!path.isAbsolute(sdkRoot))return blocked('SDK_LOCAL_AGENT_ROOT_REQUIRED');
+    const root=fs.realpathSync(sdkRoot);
+    if(root!==path.resolve(sdkRoot))return blocked('SDK_LOCAL_AGENT_ROOT_DRIFT');
+    const dataRoot=path.resolve(env.XDG_DATA_HOME||path.join(home,'.local/share'));
+    const releaseRoot=path.join(dataRoot,'xi-io','cli','releases');
+    const inRelease=root.startsWith(releaseRoot+path.sep);
+    if(!requireInstalled&&!inRelease){
+      // Source checkout only: never discover an unrelated parent repository.
+      const source=spawnSync('git',['-C',root,'rev-parse','--show-toplevel','HEAD'],{encoding:'utf8',timeout:5000});
+      const lines=String(source.stdout||'').trim().split(/\r?\n/);
+      if(source.status===0&&lines.length===2&&fs.realpathSync(lines[0])===root&&sdkGenerationRef(lines[1]))
+        return Object.freeze({ok:true,first_red:null,generation:lines[1],sdk_root:root,source_checkout:true,authority_granted:false,provider_effect:false});
+      return blocked('SDK_LOCAL_AGENT_NATIVE_BINDING_REQUIRED');
+    }
+    if(process.platform!=='linux')return blocked('SDK_LOCAL_AGENT_NATIVE_PLATFORM_UNQUALIFIED');
+    if(path.dirname(root)!==releaseRoot||!sdkGenerationRef(path.basename(root)))return blocked('SDK_LOCAL_AGENT_RELEASE_IDENTITY_INVALID');
+    const generation=path.basename(root);
+    const selector=path.join(home,'.local','share','xi-io','cli','sdk.path');
+    privateRegular(selector);
+    if(fs.readFileSync(selector,'utf8')!==root+'\n')return blocked('SDK_LOCAL_AGENT_SELECTOR_DRIFT');
+    const state=path.resolve(env.XDG_STATE_HOME||path.join(home,'.local/state'));
+    const receipt=path.join(state,'xi-io','installer','dependencies',SDK_LOCAL_AGENT_DEPENDENCY+'.binding.json');
+    const installer=env.XIIO_INSTALLER_BIN||path.join(home,'.local/bin','xi-io-installer');
+    const binding=readVerifiedInstallerDependencyBindingSync({binding_receipt_path:receipt,expected_dependency_id:SDK_LOCAL_AGENT_DEPENDENCY,
+      expected_owner_repo:SDK_LOCAL_AGENT_OWNER,expected_generation:generation,installer_bin:installer});
+    const fields=[],prefix='xi-io/cli/releases/'+generation+'/';
+    for(const [name,spec] of Object.entries(binding.runtime_exports)){
+      const field=binding.fields[name]; if(spec.destination_scope!=='xdg_data'||!spec.destination.startsWith(prefix)||
+        path.join(dataRoot,spec.destination)!==field||!field.startsWith(root+path.sep))return blocked('SDK_LOCAL_AGENT_EXPORT_SCOPE_MISMATCH');
+      fields.push(field);
+    }
+    const actual=installedTreeFiles(root);
+    if(fields.sort().join('\0')!==actual.join('\0'))return blocked('SDK_LOCAL_AGENT_RUNTIME_CLOSURE_UNBOUND');
+    for(const [field,relative] of Object.entries({sdk_cli_module:'bin/xi.mjs',local_agent_entrypoint_module:'bin/xi-local-agent.mjs',
+      local_agent_service_module:'src/install/local-agent-service.mjs',sdk_package_manifest:'package.json'}))
+      if(binding.fields[field]!==path.join(root,relative))return blocked('SDK_LOCAL_AGENT_NAMED_EXPORT_MISMATCH');
+    return Object.freeze({ok:true,first_red:null,generation,sdk_root:root,binding_sha256:binding.binding_sha256,
+      custody_verified:true,source_checkout:false,authority_granted:false,provider_effect:false});
+  }catch(error){return blocked(typeof error?.code==='string'&&/^[A-Z][A-Z0-9_]+$/.test(error.code)?error.code:'SDK_LOCAL_AGENT_NATIVE_BINDING_UNVERIFIED')}
 }
