@@ -1,0 +1,49 @@
+{
+  "schema": "xiio.dataforge.ingest-envelope/v1",
+  "tables": {
+    "Table_Household_Cashflow_Actuals": [
+      {
+        "Entry_ID": "SYN-CASH-001",
+        "Date": "2026-01-15",
+        "Source_Party": "Avery Quill",
+        "Category": "rent_cash",
+        "Claimed_Contract_Rate": 87.25,
+        "Actual_Cash_Received": 87.25,
+        "Shortfall_Arrears": 0,
+        "BINS_Ref": "version:synthetic-bank-credit-line-4411-v1"
+      }
+    ],
+    "Table_Vehicle_Mitigation_Waste": [
+      {
+        "Expense_ID": "SYN-VEH-001",
+        "Asset": "Cyan Hatchback",
+        "Item_Description": "Replacement plating and battery diagnostic after delayed document delivery",
+        "Invoiced_Amount": 42.8,
+        "Cause_Attribution": "counsel_delivery_delay",
+        "BINS_Ref": "version:synthetic-invoice-plated-77-v1"
+      }
+    ],
+    "Table_Utility_Deficit_Ledger": [
+      {
+        "Billing_Period": "2026-01",
+        "Utility_Provider": "Northgrid Electric",
+        "Invoiced_Amount": 61.4,
+        "Tenant_Contribution": 18.0,
+        "Net_Carried_By_Respondent": 43.4,
+        "Status": "CARRIED"
+      }
+    ],
+    "Table_Arrears_Bad_Debt": [
+      {
+        "Entry_ID": "SYN-ARR-001",
+        "Date": "2026-02-01",
+        "Source_Party": "Blair Nym",
+        "Obligation_Type": "unpaid_rent",
+        "Claimed_Contract_Rate": 91.0,
+        "Amount_Unpaid": 91.0,
+        "Status": "OPEN",
+        "BINS_Ref": "version:synthetic-obligation-note-009-v1"
+      }
+    ]
+  }
+}

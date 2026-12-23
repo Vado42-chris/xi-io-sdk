@@ -131,6 +131,8 @@ Human registries:
   xi-io verify --stdin --json   Verify one JSON artifact from stdin
   xi-io verify --file PATH --json
                                 Verify one JSON artifact from a file
+  xi-io dataforge ingest --file PATH --resource-version REF --resource-version-registry PATH [--out-dir DIR]
+                                Ingest a DataForge envelope after CHECKER_REHASH_MATCHES; HASH_MISMATCH_VETO exits 1 with no write
   xi-io cargo --execute [--workspace DIR] -- <cargo args...>
   xi-io zed ibal status --json  Read binding + live 3-factor Zed/Ibal state
   xi-io zed ibal recover --json Repair binding, launch Zed, run one ACP attempt, reduce first zero
@@ -1601,6 +1603,12 @@ if (
   if(action!=='--check' && action!=='check') usage(1);
   const result=await gatesCheck();
   emitCliResult('gates.check',result);
+} else if (top === 'dataforge') {
+  const argv=process.argv.slice(3);
+  if((argv[0] || '') !== 'ingest') usage(1);
+  const { runDataforgeIngestCli } = await import('../packages/dataforge-schemas/src/ingest.mjs');
+  const code=await runDataforgeIngestCli(argv);
+  process.exit(code);
 } else if (top === 'verify') {
   const argv=process.argv.slice(3);
   let sourceRef='stdin';

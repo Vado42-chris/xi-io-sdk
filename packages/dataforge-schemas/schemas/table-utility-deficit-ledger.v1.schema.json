@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "xiio.dataforge.table.utility-deficit-ledger/v1",
+  "title": "Table_Utility_Deficit_Ledger",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "Billing_Period",
+    "Utility_Provider",
+    "Invoiced_Amount",
+    "Tenant_Contribution",
+    "Net_Carried_By_Respondent",
+    "Status"
+  ],
+  "properties": {
+    "Billing_Period": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}(-[0-9]{2})?$"
+    },
+    "Utility_Provider": {
+      "type": "string",
+      "minLength": 1
+    },
+    "Invoiced_Amount": {
+      "type": "number"
+    },
+    "Tenant_Contribution": {
+      "type": "number"
+    },
+    "Net_Carried_By_Respondent": {
+      "type": "number"
+    },
+    "Status": {
+      "type": "string",
+      "minLength": 1
+    },
+    "BINS_Ref": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

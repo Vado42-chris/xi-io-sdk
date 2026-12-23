@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "xiio.dataforge.table.vehicle-mitigation-waste/v1",
+  "title": "Table_Vehicle_Mitigation_Waste",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "Expense_ID",
+    "Asset",
+    "Item_Description",
+    "Invoiced_Amount",
+    "Cause_Attribution",
+    "BINS_Ref"
+  ],
+  "properties": {
+    "Expense_ID": {
+      "type": "string",
+      "minLength": 1
+    },
+    "Asset": {
+      "type": "string",
+      "minLength": 1
+    },
+    "Item_Description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "Invoiced_Amount": {
+      "type": "number"
+    },
+    "Cause_Attribution": {
+      "type": "string",
+      "minLength": 1
+    },
+    "BINS_Ref": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}
