@@ -17,7 +17,11 @@ export function resolveHeadlessReaderBinding(env,platform=process.platform){
   const paths=platform==='win32'?path.win32:path.posix;
   if(typeof receipt!=='string'||receipt!==receipt.trim()||/[\r\n\0]/.test(receipt)||
     !paths.isAbsolute(receipt)||paths.normalize(receipt)!==receipt||
-    (platform==='win32'&&(!/^[A-Za-z]:\\/.test(receipt)||receipt.slice(2).includes(':')))||
+    receipt.endsWith(paths.sep)||
+    (platform==='win32'&&(!/^[A-Za-z]:\\/.test(receipt)||receipt.slice(2).includes(':')||
+      receipt.slice(3).split('\\').some(part=>/[. ]$/.test(part)||
+        /[<>"|?*\x00-\x1f]/.test(part)||
+        /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(part))))||
     typeof generation!=='string'||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(generation))
     refuse('HEADLESS_SESSION_BINDING_UNBOUND');
   return Object.freeze({receipt,generation});

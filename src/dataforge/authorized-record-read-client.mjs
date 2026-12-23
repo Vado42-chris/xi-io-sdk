@@ -43,7 +43,7 @@ export async function reopenAuthorizedHeadlessStructuredRecord({matterRef,record
     !validRef(received.versionRef,'version:')||
     !validRef(received.recordGeneration,'generation:')||
     !validRef(received.sourceLineageRef,'lineage:')||
-    !validRef(received.readContextRef,'')||!HASH.test(received.payloadDigest)||
+    !validRef(received.readContextRef,'')||typeof received.payloadDigest!=='string'||!HASH.test(received.payloadDigest)||
     received.authority_granted!==false||received.provider_effect!==false||
     received.writes!==0) refuse('HEADLESS_RECORD_READBACK_MISMATCH');
   if(exact&&VERSION_FIELDS.some(key=>received[key]!==selection[key]))

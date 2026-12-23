@@ -55,10 +55,10 @@ test('owner-selected binding coordinates admit canonical native paths, not drive
   assert.deepEqual(select('/var/lib/xiio/binding.json','linux'),{receipt:'/var/lib/xiio/binding.json',generation:g});
   const windows=String.raw`F:\xi-io\installer\binding.json`;
   assert.deepEqual(select(windows,'win32'),{receipt:windows,generation:g});
-  for(const value of [String.raw`F:binding.json`,String.raw`\binding.json`,String.raw`\\server\share\binding.json`,String.raw`F:\one\..\binding.json`,'/tmp/binding.json','F:/binding.json']){
+  for(const value of [String.raw`F:binding.json`,String.raw`\binding.json`,String.raw`\\server\share\binding.json`,String.raw`F:\one\..\binding.json`,'/tmp/binding.json','F:/binding.json','F:\\',String.raw`F:\xi-io\NUL.json`,String.raw`F:\xi-io\binding.json.`,String.raw`F:\xi-io\COM1\binding.json`,String.raw`F:\xi-io\bad?name.json`]){
     assert.throws(()=>select(value,'win32'),/HEADLESS_SESSION_BINDING_UNBOUND/);
   }
-  for(const value of ['relative.json','/tmp/../binding.json','/tmp/binding.json\n']){
+  for(const value of ['relative.json','/tmp/../binding.json','/tmp/binding.json\n','/tmp/binding/','/']){
     assert.throws(()=>select(value,'linux'),/HEADLESS_SESSION_BINDING_UNBOUND/);
   }
 });
@@ -161,4 +161,11 @@ test('CLI accepts complete exact version flags, refuses partial flags before ope
   assert.equal(opens,1);
   const selector=await runDataForgeReopen(prefix,{openReader});
   assert.equal(selector.exact_version_matched,false);
+});
+
+test('non-string digest cannot be coerced into a verified record observation',async()=>{
+  let coercions=0;
+  const digest={toString(){coercions++;return base.payloadDigest;}};
+  await assert.rejects(run(wrap({...base,payloadDigest:digest})),/HEADLESS_RECORD_READBACK_MISMATCH/);
+  assert.equal(coercions,0);
 });
