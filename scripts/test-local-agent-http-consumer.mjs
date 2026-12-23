@@ -133,7 +133,7 @@ globalThis.fetch = async (url, options = {}) => {
   const forgedInput=path.join(fixture,'order-input.json'),forgedState=path.join(fixture,'order-forbidden.json');
   await fs.writeFile(forgedInput,JSON.stringify({source_generation:generation,managed_current:{}}));
   const init=spawnSync(process.execPath,[path.join(installedRoot,'bin/xi.mjs'),'ack','order','init','--input',forgedInput,'--state',forgedState],{cwd:workspace,env,encoding:'utf8',timeout:15000});
-  assert.notEqual(init.status,0);assert.match(init.stderr,/ROTFL_OOR_CURRENT_SOURCE_GENERATION_UNBOUND/);await assert.rejects(fs.access(forgedState),{code:'ENOENT'});
+  assert.equal(init.status,2);assert.equal(JSON.parse(init.stdout).first_red,'ROTFL_OOR_CURRENT_SOURCE_GENERATION_UNBOUND');await assert.rejects(fs.access(forgedState),{code:'ENOENT'});
 
   const refuse=async()=>{const response=await request('POST','/v1/turn',{message:'Unadmitted fixture'});assert.equal(response.status,503);assert.equal(response.body.authority_granted,false);};
   const absent=binding+'.absent-test';await fs.rename(binding,absent);try{await refuse()}finally{await fs.rename(absent,binding)}

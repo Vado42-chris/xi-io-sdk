@@ -1953,8 +1953,11 @@ try {
     } else if(sub==='init'){
       const input=readJson(flags.input,'--input');
       const generation=resolveSdkGeneration();
-      if(!generation)throw Error('ROTFL_OOR_CURRENT_SOURCE_GENERATION_UNBOUND');
-      if(input.source_generation&&input.source_generation!==generation)throw Error('ROTFL_OOR_SOURCE_GENERATION_DRIFT');
+      if(!generation||(input.source_generation&&input.source_generation!==generation)){
+        emitCliResult('ack order init',{schema:'xiio.cli.rotfl-oor-block/v1',state:'BLOCKED',
+          first_red:!generation?'ROTFL_OOR_CURRENT_SOURCE_GENERATION_UNBOUND':'ROTFL_OOR_SOURCE_GENERATION_DRIFT'});
+        process.exit(2);
+      }
       writeOutput(initializeRotflOrderRuntime({
         source_generation:generation,
         managed_current:input.managed_current,
