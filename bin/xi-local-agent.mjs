@@ -51,7 +51,8 @@ const MAX_ONCE_INPUT_BYTES = 65_536;
    direct one) must pass the same shared ROTFL lifecycle admission before any
    effectful tool runs; otherwise this file is a side door around it. */
 function sdkSourceGeneration() {
-  return resolveSdkReceivingGeneration({sdkRoot:fileURLToPath(new URL('..',import.meta.url))}).generation;
+  const received=resolveSdkReceivingGeneration({sdkRoot:fileURLToPath(new URL('..',import.meta.url))});
+  return received.test_fixture===true?null:received.generation;
 }
 
 export function effectGate() {

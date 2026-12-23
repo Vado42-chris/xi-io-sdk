@@ -310,7 +310,8 @@ function writeOutput(value, out) {
 }
 
 function resolveSdkGeneration() {
-  return resolveSdkReceivingGeneration({sdkRoot:path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')}).generation;
+  const received=resolveSdkReceivingGeneration({sdkRoot:path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')});
+  return received.test_fixture===true?null:received.generation;
 }
 
 function enforceRuntimeOor(argv) {
@@ -1951,8 +1952,11 @@ try {
       writeOutput(readRotflOrderRuntime({state_path:flags.state}), flags.out);
     } else if(sub==='init'){
       const input=readJson(flags.input,'--input');
+      const generation=resolveSdkGeneration();
+      if(!generation)throw Error('ROTFL_OOR_CURRENT_SOURCE_GENERATION_UNBOUND');
+      if(input.source_generation&&input.source_generation!==generation)throw Error('ROTFL_OOR_SOURCE_GENERATION_DRIFT');
       writeOutput(initializeRotflOrderRuntime({
-        source_generation:input.source_generation || resolveSdkGeneration(),
+        source_generation:generation,
         managed_current:input.managed_current,
         state_path:flags.state,
       }), flags.out);

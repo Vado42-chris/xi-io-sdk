@@ -124,6 +124,17 @@ globalThis.fetch = async (url, options = {}) => {
   assert.equal(status.body.execution, 'PREVIEW');
   assert.equal(status.body.installed_sdk_generation_verified,true);
   assert.equal(status.body.installed_sdk_generation,generation);
+  assert.equal(status.body.installed_sdk_test_fixture,true);
+  // Genuine native fixture custody must never become execution-generation authority.
+  const direct=spawnSync(process.execPath,['--input-type=module','-e',"import {pathToFileURL} from 'node:url'; process.argv.push('--execute'); const m=await import(pathToFileURL(process.argv[2]).href); console.log(JSON.stringify(m.effectGate()));",'native-fixture-probe',path.join(installedRoot,'bin/xi-local-agent.mjs')],{cwd:workspace,env,encoding:'utf8',timeout:15000});
+  assert.equal(direct.status,0,direct.stderr);const directGate=JSON.parse(direct.stdout);assert.equal(directGate.first_red,'ROTFL_OOR_CURRENT_SOURCE_GENERATION_UNBOUND');assert.equal(directGate.authority_granted,false);
+  const cli=spawnSync(process.execPath,[path.join(installedRoot,'bin/xi.mjs'),'sdk','commands','--execute'],{cwd:workspace,env,encoding:'utf8',timeout:15000});
+  assert.equal(cli.status,2);assert.equal(JSON.parse(cli.stdout).admission.first_red,'ROTFL_OOR_CURRENT_SOURCE_GENERATION_UNBOUND');
+  const forgedInput=path.join(fixture,'order-input.json'),forgedState=path.join(fixture,'order-forbidden.json');
+  await fs.writeFile(forgedInput,JSON.stringify({source_generation:generation,managed_current:{}}));
+  const init=spawnSync(process.execPath,[path.join(installedRoot,'bin/xi.mjs'),'ack','order','init','--input',forgedInput,'--state',forgedState],{cwd:workspace,env,encoding:'utf8',timeout:15000});
+  assert.notEqual(init.status,0);assert.match(init.stderr,/ROTFL_OOR_CURRENT_SOURCE_GENERATION_UNBOUND/);await assert.rejects(fs.access(forgedState),{code:'ENOENT'});
+
   const refuse=async()=>{const response=await request('POST','/v1/turn',{message:'Unadmitted fixture'});assert.equal(response.status,503);assert.equal(response.body.authority_granted,false);};
   const absent=binding+'.absent-test';await fs.rename(binding,absent);try{await refuse()}finally{await fs.rename(absent,binding)}
   const rawBinding=await fs.readFile(binding);

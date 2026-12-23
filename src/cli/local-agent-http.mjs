@@ -214,6 +214,7 @@ export function startLocalAgentServer({
           ollama_model_ready: modelReady,
           installed_sdk_generation_verified: installedOk,
           installed_sdk_generation:installedOk?generation.generation:null,
+          installed_sdk_test_fixture:installedOk&&generation.test_fixture===true,
           installed_sdk_root: generation.sdk_root || null,
           runtime_verified: runtimeOk,
           native_receipt_state: installedOk
