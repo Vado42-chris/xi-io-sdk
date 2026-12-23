@@ -97,9 +97,13 @@ def prepare(root: Path, candidate: bytes, receipt: dict, installed_root: Path, s
 # deliberately unchanged: its target-specific selector is not source custody.
 # A Publisher release lock authenticates generation and the actual Installer
 # binding. No selector, service start, or provider authority is created here.
-def prepare_whole_sdk_source(root: Path, repository: Path, generation: str, *, test_fixture: bool=False) -> tuple[dict, dict]:
-    windows_fixture = sys.platform == 'win32' and test_fixture
-    must(sys.platform == 'linux' or windows_fixture, 'WHOLE_SDK_LINUX_SOURCE_ONLY')
+def prepare_whole_sdk_source(root: Path, repository: Path, generation: str, *, test_fixture: bool=False, target_platform: str|None=None) -> tuple[dict, dict]:
+    # Construction selects the artifact's target, not an installation authority.
+    # Leave the fixture bit independent; no Windows SDK is activated here.
+    target_platform = target_platform or sys.platform
+    must(sys.platform in {'linux','win32'} and target_platform in {'linux','win32'}, 'WHOLE_SDK_TARGET_PLATFORM_UNQUALIFIED')
+    windows_target = target_platform == 'win32'
+    windows_names = set()
     must(re.fullmatch(r'[0-9a-f]{40}', generation) is not None, 'SDK_EXACT_ACCEPTED_GENERATION_REQUIRED')
     must(root.is_absolute() and root.resolve() == root and not root.exists(), 'SDK_STAGE_NEW_ABSOLUTE_REQUIRED')
     must(root != Path('/') and BASE.resolve() not in root.parents and root != BASE.resolve(), 'STAGE_MUST_BE_OUTSIDE_INSTALLED_TREE')
@@ -121,6 +125,15 @@ def prepare_whole_sdk_source(root: Path, repository: Path, generation: str, *, t
         must(kind=='blob' and mode in {'100644','100755'} and not Path(relative).is_absolute() and '..' not in parts, 'SDK_RUNTIME_TREE_UNSAFE')
         must(relative=='package.json' or parts[0] in {'bin','src'}, 'SDK_RUNTIME_PATH_UNEXPECTED')
         must(relative not in seen and not '\\' in relative and not '\n' in relative and not '\r' in relative, 'SDK_RUNTIME_PATH_DUPLICATE_OR_UNSAFE')
+        if windows_target:
+            windows_key=relative.casefold()
+            must(windows_key not in windows_names, 'SDK_WINDOWS_CASE_COLLISION')
+            for part in relative.split('/'):
+                must(part and part not in {'.','..'} and not part.endswith(('.', ' ')) and
+                     not re.search(r'[<>:"|?*\x00-\x1f]',part) and
+                     not re.fullmatch(r'(?i)(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|CONIN\$|CONOUT\$)',part.split('.')[0]),
+                     'SDK_WINDOWS_DESTINATION_NAME_UNSAFE')
+            windows_names.add(windows_key)
         seen.add(relative)
         data=git('cat-file','blob',blob)
         must(hashlib.sha1(('blob %d\0'%len(data)).encode()+data).hexdigest()==blob, 'SDK_RUNTIME_BLOB_MISMATCH')
@@ -128,7 +141,7 @@ def prepare_whole_sdk_source(root: Path, repository: Path, generation: str, *, t
         if relative=='package.json': must(json.loads(data).get('name')=='@xi-io/sdk', 'SDK_PACKAGE_IDENTITY_MISMATCH')
         destination=f'xi-io/cli/releases/{generation}/{relative}'
         payload_mode=mode[-4:]
-        if windows_fixture:
+        if windows_target:
             if mode=='100755': must(relative.startswith('bin/') and relative.endswith('.mjs'), 'SDK_WINDOWS_NATIVE_EXECUTABLE_UNQUALIFIED')
             payload_mode='0644'  # Node module content, not a Windows native executable.
         rows.append((relative,data,{'source':f'generation/{relative}','sha256':sha(data),'size':len(data),
@@ -150,8 +163,8 @@ def prepare_whole_sdk_source(root: Path, repository: Path, generation: str, *, t
                 'dependency_id':'xiio-local-agent','owner_repo':'Vado42-chris/xi-io-sdk','accepted_generation':generation,
                 'runtime_exports':exports}
     for filename,value in [('manifest.json',manifest),('dependency-descriptor.json',descriptor)]:
-        with (root/filename).open('x',encoding='utf-8') as handle: json.dump(value,handle,indent=2);handle.write('\n')
-    print(json.dumps({'state':'STAGED_SOURCE_ONLY','source_generation':generation,'source_tree':tree,'payload_rows':len(rows),
+        with (root/filename).open('x',encoding='utf-8',newline='\n') as handle: json.dump(value,handle,indent=2);handle.write('\n')
+    print(json.dumps({'state':'STAGED_SOURCE_ONLY','source_generation':generation,'source_tree':tree,'target_platform':target_platform,'payload_rows':len(rows),
                       'payload_bytes':total,'runtime_exports':len(exports),'manifest':str(root/'manifest.json'),
                       'descriptor':str(root/'dependency-descriptor.json'),'selector_materialized':False,
                       'installer_apply_performed':False,'provider_effect':False,'effect_authority':False}))
@@ -164,8 +177,9 @@ def whole_sdk_main() -> int:
     ap.add_argument('--accepted-generation',required=True)
     ap.add_argument('--stage',type=Path,required=True)
     ap.add_argument('--test-fixture',action='store_true',help='label a disposable test custody package; not a publication')
+    ap.add_argument('--target-platform',choices=('linux','win32'),help='explicit artifact target; defaults to build host')
     args=ap.parse_args()
-    prepare_whole_sdk_source(args.stage,args.source_repo,args.accepted_generation,test_fixture=args.test_fixture)
+    prepare_whole_sdk_source(args.stage,args.source_repo,args.accepted_generation,test_fixture=args.test_fixture,target_platform=args.target_platform)
     return 0
 
 def main() -> int:
