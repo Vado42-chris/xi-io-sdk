@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
+import {resolveSdkReceivingGeneration} from '../src/install/installer-dependency-binding-client.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'xiio-http-consumer-'));
@@ -37,7 +38,7 @@ const dataRoot=path.join(home,'.local/share'),installerBin=path.join(home,'.loca
 const installedRoot=path.join(dataRoot,'xi-io/cli/releases',generation);
 const binding=path.join(state,'xi-io/installer/dependencies/xiio-local-agent.binding.json');
 const receipt=path.join(state,'xi-io/installer/receipts/xiio-native-cli.receipt.json');
-const env={...process.env,HOME:home,XDG_DATA_HOME:dataRoot,XDG_STATE_HOME:state,XDG_CONFIG_HOME:path.join(home,'config'),XDG_CACHE_HOME:path.join(home,'cache'),PYTHONPATH:installerRoot,PYTHONDONTWRITEBYTECODE:'1',XIIO_INSTALLER_BIN:installerBin,XIIO_OLLAMA_MODEL:'fixture-only',NODE_OPTIONS:''};
+const env={...process.env,HOME:home,XDG_DATA_HOME:dataRoot,XDG_STATE_HOME:state,XDG_CONFIG_HOME:path.join(home,'config'),XDG_CACHE_HOME:path.join(home,'cache'),PYTHONPATH:installerRoot,PYTHONDONTWRITEBYTECODE:'1',XIIO_INSTALLER_BIN:installerBin,XIIO_TEST_ONLY_NATIVE_RECEIVER:'1',XIIO_TEST_FIXTURE_ROOT:fixture,XIIO_OLLAMA_MODEL:'fixture-only',NODE_OPTIONS:''};
 const run=(command,args)=>{const result=spawnSync(command,args,{cwd:root,env,encoding:'utf8',timeout:120000,maxBuffer:4*1024*1024});assert.equal(result.status,0,String(result.stderr||result.error));return result.stdout};
 
 try {
@@ -57,6 +58,20 @@ try {
   assert.equal(verified.state,'VERIFIED');assert.equal(verified.custody_verified,true);assert.equal(verified.accepted_generation,generation);
   assert.equal(verified.provider_effect,false);assert.equal(verified.effect_authority,false);
   await fs.writeFile(path.join(dataRoot,'xi-io/cli/sdk.path'),installedRoot+'\n',{mode:0o600});
+  const selected=resolveSdkReceivingGeneration({sdkRoot:installedRoot,home,env});
+  assert.equal(selected.ok,true);assert.equal(selected.generation,generation);assert.equal(selected.test_fixture,true);
+  assert.equal(selected.installer_provenance,'TEST_ONLY_NATIVE_INSTALLER_SOURCE_FIXTURE');
+  const planted=path.join(fixture,'planted');await fs.mkdir(planted,{mode:0o700});
+  const marker=path.join(planted,'executed');
+  await fs.writeFile(path.join(planted,'xi-io-installer'),'#!/bin/sh\ntouch '+marker+'\nexit 1\n',{mode:0o700});
+  const missing={...env,PATH:planted};delete missing.XIIO_INSTALLER_BIN;
+  assert.equal(resolveSdkReceivingGeneration({sdkRoot:installedRoot,home,env:missing}).first_red,'SDK_LOCAL_AGENT_NATIVE_INSTALLER_REQUIRED');
+  assert.equal(resolveSdkReceivingGeneration({sdkRoot:installedRoot,home,env:{...env,XIIO_INSTALLER_BIN:'xi-io-installer',PATH:planted}}).first_red,'SDK_LOCAL_AGENT_NATIVE_INSTALLER_REQUIRED');
+  await assert.rejects(fs.access(marker),{code:'ENOENT'});
+  const production={...env};delete production.XIIO_TEST_ONLY_NATIVE_RECEIVER;delete production.XIIO_TEST_FIXTURE_ROOT;
+  if(typeof process.getuid==='function'&&process.getuid()!==0)
+    assert.equal(resolveSdkReceivingGeneration({sdkRoot:installedRoot,home,env:production}).first_red,'SDK_LOCAL_AGENT_INSTALLER_PACKAGE_OWNER_UNVERIFIED');
+
   const session = path.join(state, 'xi-io/cli', 'session-' + createHash('sha256').update(workspace).digest('hex').slice(0, 16) + '.json');
   await fs.mkdir(path.dirname(session), { recursive: true });
   const legacy = JSON.stringify({ messages: [{ role: 'user', content: 'FIXTURE_LEGACY_MUST_NOT_LEAK' }] });

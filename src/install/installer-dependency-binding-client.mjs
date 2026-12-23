@@ -366,13 +366,57 @@ function sdkGenerationRef(value){return typeof value==='string'&&/^[a-f0-9]{40}$
 function privateRegular(file,{executable=false}={}){
   const st=fs.lstatSync(file);
   if(!st.isFile()||st.isSymbolicLink()||fs.realpathSync(file)!==file||
-     (typeof process.getuid==='function'&&st.uid!==process.getuid())||
+     (typeof process.getuid==='function'&&st.uid!==process.getuid()&&(!executable||st.uid!==0))||
      (executable?((st.mode&0o022)!==0||(st.mode&0o100)===0):((st.mode&0o077)!==0)))
     fail('SDK_LOCAL_AGENT_PRIVATE_CUSTODY_INVALID');
   return st;
 }
+
+// Explicit profile-selected Installer only. Production Linux currently uses the
+// actual root-owned Installer kernel Debian package. Test-only native fixture
+// wrappers are separated from production and never establish release authority.
+function inspectInstallerExecutable(file,{home,env}){
+  const st=privateRegular(file,{executable:true});
+  if(st.size<=0||st.size>64*1024*1024)fail('SDK_LOCAL_AGENT_INSTALLER_SIZE_INVALID');
+  const digest=createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const fixture=env.XIIO_TEST_ONLY_NATIVE_RECEIVER==='1';
+  if(fixture){
+    const root=env.XIIO_TEST_FIXTURE_ROOT;
+    if(typeof root!=='string'||path.dirname(root)!=='/tmp'||
+       !/^xiio-(?:http-consumer|sdk-native-receiving)-[A-Za-z0-9_-]+$/.test(path.basename(root))||
+       fs.realpathSync(root)!==root||home!==path.join(root,'home')||
+       env.XDG_DATA_HOME!==path.join(home,'.local/share')||
+       ![path.join(root,'state'),path.join(home,'.local/state')].includes(env.XDG_STATE_HOME)||
+       file!==path.join(home,'.local/bin/xi-io-installer')||
+       !path.isAbsolute(env.XIIO_TEST_INSTALLER_PYTHONPATH||'')||env.PYTHONPATH!==env.XIIO_TEST_INSTALLER_PYTHONPATH)
+      fail('SDK_LOCAL_AGENT_TEST_INSTALLER_SCOPE_INVALID');
+    const wrapper=fs.readFileSync(file,'utf8');
+    const lines=wrapper.split('\n');
+    if(lines.length!==4||!lines[0].startsWith('#!')||!path.isAbsolute(lines[0].slice(2))||
+       lines[1]!=='from xiio_installer.cli import main'||lines[2]!=='raise SystemExit(main())'||lines[3]!=='')
+      fail('SDK_LOCAL_AGENT_TEST_INSTALLER_ENTRYPOINT_INVALID');
+    return {digest,dev:st.dev,ino:st.ino,size:st.size,provenance:'TEST_ONLY_NATIVE_INSTALLER_SOURCE_FIXTURE',fixture:true};
+  }
+  if(st.uid!==0)fail('SDK_LOCAL_AGENT_INSTALLER_PACKAGE_OWNER_UNVERIFIED');
+  const query='/usr/bin/dpkg-query',dpkg='/usr/bin/dpkg';
+  for(const tool of [query,dpkg])if(privateRegular(tool,{executable:true}).uid!==0)fail('SDK_LOCAL_AGENT_PACKAGE_VERIFIER_UNTRUSTED');
+  const call=(command,args)=>{
+    const run=spawnSync(command,args,{shell:false,encoding:'utf8',timeout:15000,maxBuffer:MAX_OUTPUT_BYTES,env:{PATH:'/usr/bin:/bin',LANG:'C',LC_ALL:'C'}});
+    if(run.status!==0||run.error||run.signal||String(run.stderr||'').trim())fail('SDK_LOCAL_AGENT_INSTALLER_PACKAGE_INTEGRITY_UNVERIFIED');
+    return String(run.stdout||'').trim();
+  };
+  const ownership=call(query,['-S',file]);
+  const suffix=': '+file;
+  if(!ownership.endsWith(suffix)||ownership.includes('\n'))fail('SDK_LOCAL_AGENT_INSTALLER_PACKAGE_OWNER_UNVERIFIED');
+  const packageId=ownership.slice(0,-suffix.length);
+  if(!/^xi-io-installer-kernel(?::[a-z0-9-]+)?$/.test(packageId))fail('SDK_LOCAL_AGENT_INSTALLER_PACKAGE_OWNER_UNVERIFIED');
+  const status=call(query,['-W','-f=${Status}',packageId]);
+  if(status!=='install ok installed'||call(dpkg,['--verify',packageId])!=='')fail('SDK_LOCAL_AGENT_INSTALLER_PACKAGE_INTEGRITY_UNVERIFIED');
+  return {digest,dev:st.dev,ino:st.ino,size:st.size,provenance:'DPKG_PACKAGE_OWNER_VERIFIED',fixture:false};
+}
+
 export function readVerifiedInstallerDependencyBindingSync({
-  binding_receipt_path,expected_dependency_id,expected_owner_repo,expected_generation,installer_bin,timeout_ms=15000,
+  binding_receipt_path,expected_dependency_id,expected_owner_repo,expected_generation,installer_bin,timeout_ms=15000,home=os.homedir(),env=process.env,
 }={}){
   const receipt=text(binding_receipt_path,'INSTALLER_DEPENDENCY_RECEIPT_PATH_REQUIRED',4096);
   const dependencyId=text(expected_dependency_id,'INSTALLER_DEPENDENCY_ID_REQUIRED',128);
@@ -382,17 +426,36 @@ export function readVerifiedInstallerDependencyBindingSync({
   if(!path.isAbsolute(receipt)||path.resolve(receipt)!==receipt)fail('INSTALLER_DEPENDENCY_RECEIPT_PATH_NOT_ABSOLUTE');
   if(typeof installer_bin!=='string'||!path.isAbsolute(installer_bin)||path.resolve(installer_bin)!==installer_bin)fail('SDK_LOCAL_AGENT_NATIVE_INSTALLER_REQUIRED');
   if(!Number.isSafeInteger(timeout_ms)||timeout_ms<1000||timeout_ms>60000)fail('INSTALLER_DEPENDENCY_TIMEOUT_INVALID');
-  privateRegular(installer_bin,{executable:true});
+  const before=inspectInstallerExecutable(installer_bin,{home,env});
+  // The production package verifier must not inherit caller module/loader paths.
+  // A separate disposable fixture uses only its externally checked #70 source.
+  const nativeEnv={HOME:home,PATH:'/usr/bin:/bin',LANG:'C',LC_ALL:'C',PYTHONNOUSERSITE:'1',PYTHONDONTWRITEBYTECODE:'1'};
+  for(const key of ['XDG_DATA_HOME','XDG_STATE_HOME','XDG_CONFIG_HOME','XDG_CACHE_HOME'])
+    if(typeof env[key]==='string')nativeEnv[key]=env[key];
+  if(before.fixture)nativeEnv.PYTHONPATH=env.XIIO_TEST_INSTALLER_PYTHONPATH;
   const run=spawnSync(installer_bin,['verify-dependency-binding',receipt,dependencyId,ownerRepo,generation],{
-    shell:false,encoding:'utf8',timeout:timeout_ms,maxBuffer:MAX_OUTPUT_BYTES,
+    shell:false,encoding:'utf8',timeout:timeout_ms,maxBuffer:MAX_OUTPUT_BYTES,env:nativeEnv,
   });
   if(run.error||run.signal||run.status!==0)fail('INSTALLER_DEPENDENCY_VERIFICATION_REFUSED');
   let parsed;try{parsed=JSON.parse(run.stdout)}catch{fail('INSTALLER_DEPENDENCY_VERIFIER_JSON_INVALID')}
+  const after=inspectInstallerExecutable(installer_bin,{home,env});
+  if(after.digest!==before.digest||after.dev!==before.dev||after.ino!==before.ino||after.size!==before.size||after.provenance!==before.provenance)fail('SDK_LOCAL_AGENT_INSTALLER_EXECUTABLE_DRIFT');
   const verified=stableProjection(parsed,{dependencyId,ownerRepo,generation});
   if(verified.binding_receipt_path!==receipt)fail('INSTALLER_DEPENDENCY_RECEIPT_PATH_MISMATCH');
   privateRegular(receipt);
-  if(createHash('sha256').update(fs.readFileSync(receipt)).digest('hex')!==verified.binding_sha256)fail('INSTALLER_DEPENDENCY_RECEIPT_DRIFT');
-  return verified;
+  const bindingBytes=fs.readFileSync(receipt);
+  if(createHash('sha256').update(bindingBytes).digest('hex')!==verified.binding_sha256)fail('INSTALLER_DEPENDENCY_RECEIPT_DRIFT');
+  if(after.fixture){
+    const binding=JSON.parse(bindingBytes);
+    const installation=binding.install_receipt;
+    const state=env.XDG_STATE_HOME;
+    if(typeof installation!=='string'||!installation.startsWith(state+path.sep))fail('SDK_LOCAL_AGENT_TEST_INSTALL_RECEIPT_UNBOUND');
+    privateRegular(installation);
+    const row=JSON.parse(fs.readFileSync(installation,'utf8'));
+    if(row.fixture!==true||row.channel!=='fixture'||row.profile_id!=='xiio-native-cli:whole-sdk-receiving-fixture'||
+       row.product_id!=='xiio-native-cli'||row.version!==generation)fail('SDK_LOCAL_AGENT_TEST_INSTALL_RECEIPT_INVALID');
+  }
+  return Object.freeze({...verified,installer_executable_sha256:after.digest,installer_provenance:after.provenance,test_fixture:after.fixture});
 }
 function installedTreeFiles(root){
   const expected=[];
@@ -438,9 +501,9 @@ export function resolveSdkReceivingGeneration({
     if(fs.readFileSync(selector,'utf8')!==root+'\n')return blocked('SDK_LOCAL_AGENT_SELECTOR_DRIFT');
     const state=path.resolve(env.XDG_STATE_HOME||path.join(home,'.local/state'));
     const receipt=path.join(state,'xi-io','installer','dependencies',SDK_LOCAL_AGENT_DEPENDENCY+'.binding.json');
-    const installer=env.XIIO_INSTALLER_BIN||path.join(home,'.local/bin','xi-io-installer');
+    const installer=env.XIIO_INSTALLER_BIN;
     const binding=readVerifiedInstallerDependencyBindingSync({binding_receipt_path:receipt,expected_dependency_id:SDK_LOCAL_AGENT_DEPENDENCY,
-      expected_owner_repo:SDK_LOCAL_AGENT_OWNER,expected_generation:generation,installer_bin:installer});
+      expected_owner_repo:SDK_LOCAL_AGENT_OWNER,expected_generation:generation,installer_bin:installer,home,env});
     const fields=[],prefix='xi-io/cli/releases/'+generation+'/';
     for(const [name,spec] of Object.entries(binding.runtime_exports)){
       const field=binding.fields[name]; if(spec.destination_scope!=='xdg_data'||!spec.destination.startsWith(prefix)||
@@ -453,6 +516,6 @@ export function resolveSdkReceivingGeneration({
       local_agent_service_module:'src/install/local-agent-service.mjs',sdk_package_manifest:'package.json'}))
       if(binding.fields[field]!==path.join(root,relative))return blocked('SDK_LOCAL_AGENT_NAMED_EXPORT_MISMATCH');
     return Object.freeze({ok:true,first_red:null,generation,sdk_root:root,binding_sha256:binding.binding_sha256,
-      custody_verified:true,source_checkout:false,authority_granted:false,provider_effect:false});
+      custody_verified:true,source_checkout:false,installer_provenance:binding.installer_provenance,installer_executable_sha256:binding.installer_executable_sha256,test_fixture:binding.test_fixture,authority_granted:false,provider_effect:false});
   }catch(error){return blocked(typeof error?.code==='string'&&/^[A-Z][A-Z0-9_]+$/.test(error.code)?error.code:'SDK_LOCAL_AGENT_NATIVE_BINDING_UNVERIFIED')}
 }
