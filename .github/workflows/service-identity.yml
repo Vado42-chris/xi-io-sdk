@@ -1,0 +1,40 @@
+name: Service identity contract
+
+on:
+  pull_request:
+    paths:
+      - 'src/identity/identity-root-first-writer-contract.mjs'
+      - 'src/identity/service-principal-provisioning.mjs'
+      - 'src/identity/identity-root-bootstrap-procedure.mjs'
+      - 'src/identity/service-credential-lifecycle.mjs'
+      - 'test/identity-root-first-writer-contract.test.mjs'
+      - 'test/service-principal-provisioning.test.mjs'
+      - 'test/identity-root-bootstrap-procedure.test.mjs'
+      - 'test/service-credential-lifecycle.test.mjs'
+      - 'test/exports-service-identity.test.mjs'
+      - 'test/support/hermetic-provisioning-store.mjs'
+      - 'docs/identity/identity-root-first-writer-admission.v1.schema.json'
+      - 'package.json'
+      - '.github/workflows/service-identity.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/identity/identity-root-first-writer-contract.mjs'
+      - 'src/identity/service-principal-provisioning.mjs'
+      - 'src/identity/identity-root-bootstrap-procedure.mjs'
+      - 'src/identity/service-credential-lifecycle.mjs'
+      - 'package.json'
+      - '.github/workflows/service-identity.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm run check:service-identity
