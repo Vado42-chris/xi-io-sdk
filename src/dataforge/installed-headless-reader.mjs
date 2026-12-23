@@ -28,6 +28,8 @@ export function resolveHeadlessReaderBinding(env,platform=process.platform){
 }
 export async function openInstalledAuthorizedHeadlessReader(env=process.env){
   const {receipt,generation}=resolveHeadlessReaderBinding(env);
+  // The generic importer uses ambient Installer selection, not native Windows owner custody.
+  if(process.platform==='win32')refuse('HEADLESS_SESSION_NATIVE_INSTALLER_REQUIRED');
   const loaded=await importVerifiedInstallerDependencyModule({
     binding_receipt_path:receipt,
     expected_dependency_id:DEPENDENCY_ID,

@@ -62,6 +62,17 @@ test('owner-selected binding coordinates admit canonical native paths, not drive
     assert.throws(()=>select(value,'linux'),/HEADLESS_SESSION_BINDING_UNBOUND/);
   }
 });
+test('Windows owner coordinates cannot reach the generic Installer importer',async()=>{
+  const prior=Object.getOwnPropertyDescriptor(process,'platform');
+  Object.defineProperty(process,'platform',{...prior,value:'win32'});
+  try{
+    await assert.rejects(openInstalledAuthorizedHeadlessReader({}),{code:'HEADLESS_SESSION_BINDING_UNBOUND'});
+    const env={XIIO_HEADLESS_DATAFORGE_BINDING_RECEIPT:String.raw`F:\xi-io-fixture\binding.json`,
+      XIIO_HEADLESS_DATAFORGE_GENERATION:'a'.repeat(40)};
+    assert.deepEqual(resolveHeadlessReaderBinding(env),{receipt:env.XIIO_HEADLESS_DATAFORGE_BINDING_RECEIPT,generation:env.XIIO_HEADLESS_DATAFORGE_GENERATION});
+    await assert.rejects(openInstalledAuthorizedHeadlessReader(env),{code:'HEADLESS_SESSION_NATIVE_INSTALLER_REQUIRED'});
+  }finally{Object.defineProperty(process,'platform',prior);}
+});
 test('a namespace prefix alone is not an exact record or matter identity',async()=>{
   let reads=0;
   const reader={schema:FRAMEWORK_READER_SCHEMA,reopenSelected:async()=>{reads++;return base;}};
