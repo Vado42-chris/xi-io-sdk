@@ -1,0 +1,93 @@
+--- a/tests/ward-deployment-pre-effect.test.mjs
++++ b/tests/ward-deployment-pre-effect.test.mjs
+@@ -1,6 +1,9 @@
+ import test from 'node:test';
+ import assert from 'node:assert/strict';
+ import {createHash} from 'node:crypto';
++import {mkdtemp, readFile, rename, rm, writeFile} from 'node:fs/promises';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
+ import {dispatchGovernedDeployment as dispatch} from '../lib/ward-deployment-dispatch.mjs';
+ const request={work_uuid:'11111111-1111-4111-8111-111111111111',ack_uuid:'22222222-2222-4222-8222-222222222222',actor_id:'agent:synthetic',target_environment:'ARIES_DEV',source_sha256:'a'.repeat(64)};
+ function fixture(change={}){
+@@ -87,3 +90,80 @@
+  assert.equal(out.status,'RETURN_RECORDED');assert.equal(executed,'g1');
+  assert.equal(out.receipt.pre_state.generation,'g1');
+ });
++
++// Cold-start tests use only disposable local files and synthetic authority.
++const lokiRequest={...request,target_environment:'LOKI_LIVE'};
++test('a cold-start Loki worker needs every dispatcher binding before any effect',async()=>{
++ for(const missing of Object.keys(fixture().deps)){
++  const f=fixture();delete f.deps[missing];
++  const out=await dispatch(lokiRequest,f.deps);
++  assert.equal(out.code,'EFFECT_BOUNDARY_UNBOUND',missing);
++  assert.equal(out.provider_effect,false,missing);
++  assert.equal(f.effects(),0,missing);
++  assert.equal(f.observations(),0,missing);
++ }
++});
++
++async function fileRehearsal(t, fail=false){
++  const root=await mkdtemp(join(tmpdir(),'switchboard-deploy-rehearsal-'));
++  t.after(()=>rm(root,{recursive:true,force:true}));
++  const original=Buffer.from('disposable original');
++  const replacement=Buffer.from('disposable replacement');
++  const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
++  const input={...lokiRequest,actor_id:'worker:synthetic:rehearsal',source_sha256:digest(replacement)};
++  const target=join(root,'active.bin'),staged=join(root,'staged.bin'),stored=join(root,'receipt.json');
++  await writeFile(target,original);
++  const f=fixture();
++  let executions=0, writes=0;
++  f.deps.executeAllowlisted=async ({capability,target_environment})=>{
++   assert.equal(capability,'deploy:loki_live');
++   assert.equal(target_environment,'LOKI_LIVE');
++   executions++;
++   await writeFile(staged,replacement);
++   if(fail){
++    // The disposable executor restores its staging state, not the dispatcher.
++    await rm(staged);
++    return {exit_code:1,rollback_required:false};
++   }
++   await rename(staged,target);
++   return {exit_code:0,rollback_required:false,executor_receipt_ref:'fixture:atomic-replace'};
++  };
++  f.deps.readOrigin=async ({phase})=>{
++   const bytes=await readFile(target);
++   return {sha256:digest(bytes),generation:digest(bytes),
++    ...(phase==='after'?{outside_origin_verified:bytes.equals(replacement),deployed_source_sha256:digest(bytes)}:{})};
++  };
++  f.deps.persistCrmReceipt=async receipt=>{
++   writes++;
++   await writeFile(stored,JSON.stringify(receipt),{flag:'wx'});
++   return {receipt_ref:'fixture:local-crm'};
++  };
++  f.deps.readCrmReceipt=async ({receipt_ref})=>{
++   const contentBytes=await readFile(stored);
++   return {receipt_ref,contentBytes,bytes:contentBytes.length,sha256:digest(contentBytes)};
++  };
++  return {f,input,original,replacement,staged,target,stored,executions:()=>executions,writes:()=>writes};
++}
++
++test('disposable Loki rehearsal independently reopens promoted bytes and receipt; replay has no second effect',async t=>{
++ const x=await fileRehearsal(t);
++ const result=await dispatch(x.input,x.f.deps);
++ assert.equal(result.status,'RETURN_RECORDED');
++ assert.equal(result.returnCertified,false);
++ assert.equal(result.applyReturn,false);
++ assert.deepEqual(await readFile(x.target),x.replacement);
++ assert.deepEqual(JSON.parse(await readFile(x.stored,'utf8')),result.receipt);
++ assert.equal((await dispatch(x.input,x.f.deps)).code,'DURABLE_OPERATIONAL_CLAIM_UNVERIFIED');
++ assert.deepEqual([x.executions(),x.writes()],[1,1]);
++});
++
++test('disposable executor failure cleans staging, preserves prior bytes and writes no success receipt',async t=>{
++ const x=await fileRehearsal(t,true);
++ const result=await dispatch(x.input,x.f.deps);
++ assert.equal(result.status,'EXECUTION_UNVERIFIED');
++ assert.equal(result.code,'EXECUTION_FAILED_OR_ROLLBACK');
++ assert.deepEqual(await readFile(x.target),x.original);
++ await assert.rejects(readFile(x.staged),{code:'ENOENT'});
++ await assert.rejects(readFile(x.stored),{code:'ENOENT'});
++ assert.deepEqual([x.executions(),x.writes()],[1,0]);
++});
