@@ -66,3 +66,17 @@ test('requires caller-supplied schema names', () => {
   const c = base(); delete c.health_schema;
   assert.throws(() => bindRuntimeSnapshotCurrentness(c), /RUNTIME_SNAPSHOT_HEALTH_SCHEMA_REQUIRED/);
 });
+
+test('refuses contradictory projections for the same worker and assignment', () => {
+  const input = base();
+  const worker = input.body.snapshot.workers[0];
+  input.body.snapshot.workers.push({ ...worker, canDispatch: false });
+  assert.throws(() => bindRuntimeSnapshotCurrentness(input), /RUNTIME_ASSIGNMENT_AMBIGUOUS/);
+});
+
+test('does not count a different assignment for the same worker as a duplicate', () => {
+  const input = base();
+  const worker = input.body.snapshot.workers[0];
+  input.body.snapshot.workers.push({ ...worker, assignment: { ...worker.assignment, assignment_ref: 'asg-other' } });
+  assert.equal(bindRuntimeSnapshotCurrentness(input).state, 'CURRENT');
+});
