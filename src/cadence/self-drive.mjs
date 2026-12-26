@@ -91,8 +91,8 @@ function effectReconciliation(input) {
 }
 
 function sourceBacklog(input) {
-  return rows(input.backlog).map((item) => ({
-    id: clean(item.id) ?? clean(item.work_ref) ?? 'UNKNOWN_WORK',
+  return rows(input.backlog).filter((item) => clean(item.id) || clean(item.work_ref)).map((item) => ({
+    id: clean(item.id) ?? clean(item.work_ref),
     state: state(item.state),
     priority: Number.isFinite(item.priority) ? item.priority : null,
     wake_when: clean(item.wake_when),
@@ -301,14 +301,22 @@ function applySatisfiedSeams(input, rejoin) {
   // Required work becomes DONE only after RETURN, APPLY_RETURN and consumer
   // readback have all completed for the exact current seam generation.
   if (!rejoin.current_seam_refs.length) return input;
+  const slot = Object.getOwnPropertyDescriptor(input, 'backlog');
+  if (!slot || !Object.hasOwn(slot, 'value') || !Array.isArray(slot.value)) return input;
   const consumed = new Set(rejoin.current_seam_refs);
-  return {
-    ...input,
-    backlog: rows(input.backlog).map((item) => {
-      const id = clean(item.id) ?? clean(item.work_ref);
-      return id && consumed.has(id) ? { ...item, state: 'DONE' } : item;
-    }),
-  };
+  // Preserve missing, sparse and malformed denominator slots through seam
+  // application. Filtering before the cycle would turn unknown into empty.
+  const descriptors = Object.getOwnPropertyDescriptors(slot.value);
+  for (const [key, itemSlot] of Object.entries(descriptors)) {
+    const index = Number(key);
+    if (!Number.isInteger(index) || index < 0 || index >= slot.value.length ||
+        String(index) !== key || !Object.hasOwn(itemSlot, 'value')) continue;
+    const item = itemSlot.value;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const id = clean(item.id) ?? clean(item.work_ref);
+    if (id && consumed.has(id)) descriptors[key] = { ...itemSlot, value: { ...item, state: 'DONE' } };
+  }
+  return { ...input, backlog: Object.defineProperties([], descriptors) };
 }
 
 function waitDisposition(cycle, backlog, action) {
@@ -415,7 +423,7 @@ export function compileContinuationDirective(input) {
   const rejoinAction = rejoin.next_action?.action ?? null;
   const initialAction = reconciliation.reconciliation_required
     ? 'RECONCILE_EFFECT'
-    : rejoinAction ?? (allOwnerOnly(backlog) ? null : machineAction(cycle));
+    : rejoinAction ?? (allOwnerOnly(backlog) && cycle.denominator_gaps.length === 0 ? null : machineAction(cycle));
   const stop = waitDisposition(cycle, backlog, initialAction);
   const continueWithoutOwner = stop.stop_class === 'CONTINUE';
   const ownerHeartbeatBug = continueWithoutOwner && heartbeatCount > 0;
