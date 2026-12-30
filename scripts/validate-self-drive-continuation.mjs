@@ -225,9 +225,66 @@ test('LOOP_REJECTS_EVENTS_AFTER_ALLOWED_STOP', () => {
   assert.throws(() => compileContinuationLoop({ cycles: [wait, extra] }), /CONTINUATION_LOOP_EVENT_AFTER_STOP:TRUE_WAIT/);
 });
 
+const governedBase = (suffix) => ({
+  root_ref: 'root:' + suffix, worker_ref:'agent:' + suffix,
+  subject_generation:'current:' + suffix, current_generation:'current:' + suffix,
+  phase_event:'POST_RESULT',
+  four_scale:{MICRO:'100',MESO:'100',MACRO:'100',META:'100'},
+  backlog:[],returns:[],residue:[],occurrences:[],
+  worker_inbox:{ref:'inbox:'+suffix,current:true,actionable_count:0},
+  owner_heartbeat_count:0,
+});
+const governedSeam=(id, extra={})=>({seam_ref:id,kind:'ARTIFACT',state:'WAIT',...extra});
+for(const id of ['fixture:alpha','fixture:beta','fixture:gamma']){
+ test(id+' external exact wake is not terminal',()=>{
+  const input=governedBase(id); input.seams=[governedSeam(id,{wake_receipt_ref:'receipt:'+id})];
+  const out=compileContinuationDirective(input);
+  assert.equal(out.stop_class,'TRUE_WAIT');
+  assert.equal(out.yield_allowed,true);
+  assert.equal(out.waits[0].seam_ref,id);
+  assert.equal(out.waits[0].wake_receipt_ref,'receipt:'+id);
+  assert.equal(compileContinuationLoop({cycles:[input]}).terminal,false);
+ });
+ test(id+' owner gate is not terminal',()=>{
+  const input=governedBase(id);input.seams=[governedSeam(id,{owner_required:true,wake_receipt_ref:'owner:'+id})];
+  const out=compileContinuationDirective(input);
+  assert.equal(out.stop_class,'OWNER_ONLY');
+  assert.equal(out.yield_allowed,true);
+  assert.equal(out.waits[0].seam_ref,id);
+ });
+ test(id+' unknown wake keeps exact next read-only context',()=>{
+  const input=governedBase(id);input.seams=[governedSeam(id)];
+  const out=compileContinuationDirective(input);
+  assert.equal(out.stop_class,'CONTINUE');
+  assert.equal(out.next_packet.action,'RESOLVE_CURRENTNESS');
+  assert.equal(out.next_packet.seam_ref,id);
+  assert.deepEqual(out.next_packet.allowed_operation_classes,['READ_ONLY_RECONCILIATION']);
+  assert.equal(out.next_packet.provider_effect,false);
+ });
+ test(id+' blocked seam leaves independent sibling runnable',()=>{
+  const input=governedBase(id);input.seams=[governedSeam(id,{owner_required:true})];input.backlog=[{id:'work:'+id,state:'RUNNABLE'}];
+  const out=compileContinuationDirective(input);
+  assert.equal(out.next_packet.action,'EXECUTE_WORK');
+  assert.equal(out.next_packet.work_ref,'work:'+id);
+ });
+ test(id+' fully verified exact rejoin can close',()=>{
+  const input=governedBase(id);input.seams=[governedSeam(id,{wake_receipt_ref:'receipt:'+id})];
+  input.seam_receipts=[{receipt_ref:'receipt:'+id,seam_ref:id,root_ref:input.root_ref,subject_generation:input.subject_generation,current_generation:input.current_generation,authenticated:true,verified:true,provider_readback:true,return_ref:'return:'+id,return_applied:true,consumer_readback:true}];
+  assert.equal(compileContinuationDirective(input).stop_class,'TERMINAL');
+ });
+ test(id+' owner only backlog cannot hide external seam',()=>{
+  const input=governedBase(id);input.backlog=[{id:'owner:work:'+id,state:'OWNER_ONLY',owner_required:true,wake_when:'owner:decision:'+id}];
+  input.seams=[governedSeam(id,{wake_receipt_ref:'receipt:'+id})];
+  const out=compileContinuationDirective(input);
+  assert.equal(out.stop_class,'TRUE_WAIT');
+  assert.equal(out.waits.length,2);
+  assert.ok(out.waits.some(x=>x.seam_ref===id));
+ });
+}
+
 console.log(JSON.stringify({
   status: 'PASS',
-  cases: 15,
+  cases: 33,
   effects: 0,
   owner_heartbeat_for_machine_next: 'FAIL_CURRENT',
   allowed_stops: ['TRUE_WAIT', 'OWNER_ONLY', 'TERMINAL'],
