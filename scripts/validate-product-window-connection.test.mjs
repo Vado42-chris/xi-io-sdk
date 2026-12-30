@@ -152,3 +152,49 @@ test('host disable during a pending chat survives completion',async()=>{
   const pending=ui.form.fire('submit');ui.button.disabled=true;
   resolve({accepted:false});await pending;assert.equal(ui.button.disabled,true);
 });
+
+// Shared receipt presentation is read-only: not host acceptance, provider
+// execution, or permission to repeat an effect. Vary every coordinate/roster.
+const behavior=await import('../src/components/behavior.mjs');
+for(let i=0;i<3;i++){
+  const expectedScope=crypto.randomUUID(),expectedAttempt=crypto.randomUUID();
+  const state='fixture-terminal-'+i, reply='TEST ONLY result '+i;
+  const exact={expectedScope,expectedAttempt,observedScope:expectedScope,observedAttempt:expectedAttempt,observedState:'success',results:[reply],terminalFailureStates:[state]};
+  const cases=[
+    ['one exact result',{},'RETURN_OBSERVED'],
+    ['exact terminal refusal',{observedState:state,results:[]},'TERMINAL_FAILURE'],
+    ['wrong scope',{observedScope:crypto.randomUUID()},'OUTCOME_UNKNOWN'],
+    ['unverified product scope',{observedScope:null},'OUTCOME_UNKNOWN'],
+    ['missing expected scope',{expectedScope:''},'OUTCOME_UNKNOWN'],
+    ['wrong request',{observedAttempt:crypto.randomUUID()},'OUTCOME_UNKNOWN'],
+    ['duplicate correlated result',{results:[reply,reply]},'OUTCOME_UNKNOWN'],
+    ['blank correlated result',{results:['  ']},'OUTCOME_UNKNOWN'],
+    ['missing correlated result',{results:[]},'OUTCOME_UNKNOWN'],
+    ['unknown state',{observedState:'unknown-'+i},'OUTCOME_UNKNOWN'],
+    ['started',{observedState:'started'},'OUTCOME_UNKNOWN'],
+  ];
+  for(const [name,change,want] of cases)test(`receipt projection ${i}: ${name}`,()=>{
+    assert.equal(typeof behavior.projectXiAttemptReadback,'function','registered SDK behavior export is required');
+    const result=behavior.projectXiAttemptReadback({...exact,...change});assert.equal(result.state,want);assert.equal(result.retrySafe,false);
+    if(want==='RETURN_OBSERVED')assert.equal(result.result,reply);else assert.equal(Object.hasOwn(result,'result'),false);
+  });
+  const failed={...exact,results:[],observedState:state};
+  const rosters=[
+    ['exact declared terminal',{terminalFailureStates:[state]},'TERMINAL_FAILURE'],
+    ['independent declared state',{terminalFailureStates:['independent-'+i]},'OUTCOME_UNKNOWN'],
+    ['omitted roster',{terminalFailureStates:undefined},'OUTCOME_UNKNOWN'],
+    ['malformed string substring',{terminalFailureStates:state+'-longer'},'OUTCOME_UNKNOWN'],
+    ['malformed null',{terminalFailureStates:null},'OUTCOME_UNKNOWN'],
+    ['malformed object',{terminalFailureStates:{}},'OUTCOME_UNKNOWN'],
+    ['malformed mixed array',{terminalFailureStates:[state,4]},'OUTCOME_UNKNOWN'],
+    ['malformed sparse array',{terminalFailureStates:[,state]},'OUTCOME_UNKNOWN'],
+    ['malformed blank entry',{terminalFailureStates:[state,' ']},'OUTCOME_UNKNOWN'],
+    ['malformed roster on success',{observedState:'success',results:[reply],terminalFailureStates:'not-array'},'OUTCOME_UNKNOWN'],
+    ['exact valid success',{observedState:'success',results:[reply],terminalFailureStates:[state]},'RETURN_OBSERVED'],
+  ];
+  for(const [name,change,want] of rosters)test(`receipt terminal roster ${i}: ${name}`,()=>{
+    assert.equal(typeof behavior.projectXiAttemptReadback,'function','registered SDK behavior export is required');
+    const result=behavior.projectXiAttemptReadback({...failed,...change});assert.equal(result.state,want);assert.equal(result.retrySafe,false);
+    if(want==='RETURN_OBSERVED')assert.equal(result.result,reply);else assert.equal(Object.hasOwn(result,'result'),false);
+  });
+}
