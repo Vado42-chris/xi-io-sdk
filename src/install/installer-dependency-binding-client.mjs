@@ -418,7 +418,12 @@ function inspectInstallerExecutable(file,{home,env}){
   const fixture=env.XIIO_TEST_ONLY_NATIVE_RECEIVER==='1';
   if(fixture){
     const root=env.XIIO_TEST_FIXTURE_ROOT;
-    if(typeof root!=='string'||path.dirname(root)!=='/tmp'||
+    // Only the actual process-selected, canonical temporary parent is eligible.
+    // Caller-supplied env.TMPDIR cannot broaden this test-only boundary.
+    const temporaryRoot=os.tmpdir();
+    if(typeof root!=='string'||!path.isAbsolute(root)||
+       !path.isAbsolute(temporaryRoot)||path.resolve(temporaryRoot)!==temporaryRoot||
+       path.dirname(root)!==temporaryRoot||fs.realpathSync(temporaryRoot)!==temporaryRoot||
        !/^xiio-(?:http-consumer|sdk-native-receiving)-[A-Za-z0-9_-]+$/.test(path.basename(root))||
        fs.realpathSync(root)!==root||home!==path.join(root,'home')||
        env.XDG_DATA_HOME!==path.join(home,'.local/share')||
@@ -426,6 +431,10 @@ function inspectInstallerExecutable(file,{home,env}){
        file!==path.join(home,'.local/bin/xi-io-installer')||
        !path.isAbsolute(env.XIIO_TEST_INSTALLER_PYTHONPATH||'')||env.PYTHONPATH!==env.XIIO_TEST_INSTALLER_PYTHONPATH)
       fail('SDK_LOCAL_AGENT_TEST_INSTALLER_SCOPE_INVALID');
+    const fixtureStat=fs.lstatSync(root);
+    if(!fixtureStat.isDirectory()||fixtureStat.isSymbolicLink()||
+       (typeof process.getuid==='function'&&fixtureStat.uid!==process.getuid())||
+       (fixtureStat.mode&0o077)!==0)fail('SDK_LOCAL_AGENT_TEST_INSTALLER_SCOPE_INVALID');
     const wrapper=fs.readFileSync(file,'utf8');
     const lines=wrapper.split('\n');
     if(lines.length!==4||!lines[0].startsWith('#!')||!path.isAbsolute(lines[0].slice(2))||
