@@ -230,5 +230,37 @@ const collapsedDuplicate=structuredClone(duplicateView);collapsedDuplicate.block
 assert.equal(reverseUniversalProjectionReadback(duplicateSource,collapsedDuplicate).first_red,'PROJECTION_BLOCK_CONTENT');
 assert.deepEqual(triad.primitives.map(p=>({id:p.identity,ops:[...p.operations],rels:[...p.relationships],state:p.state})),sourceOps);
 
-console.log(JSON.stringify({schema:'xiio.sdk.universal-primitive-executor-check/v1',state:'PASS',shared_plane:'5s',human_ai_same_ids:true,template_rig:true,contextual_z2:true,self_describing_tools:true,tool_publisher_projection:true,publisher_projection:true,public_relationship_refs:true,explicit_unknown_state:true,reverse_readback_same_ids:true,reverse_readback_recipe_lineage_hostiles:readbackHostiles.length,public_subset_preserved:true,visibility_before_render:true,unadmitted_tools_hidden:true,editor_ops:'CREATE_DUPLICATE_ORDER_DELETE',z_not_order:true,bins_digest_authority:'PENDING_BINS_CUSTODY',browser_safe:true,effects:0}));
+// Source-only draft preimage and occurrence regressions for the existing #168 gate.
+const draftGuardDenominator=(()=>{
+let pass=0,fail=0;
+function test(label,fn){try{fn();console.log('PASS',label);pass++}catch(e){console.log('FAIL',label,e.message);fail++}}
+for(const g of ['g1','g6','g91']){
+ const a='artifact:'+g,p='plane:'+g,v='rev:'+g,x='node:'+g+':code',y='node:'+g+':sibling',r='recipe:'+g;
+ const s={schema:'xiio.flatpack/v1',artifact:{artifact_ref:a,version_ref:v,template_ref:'template:'+g},shared_flatplane:{plane_ref:p,scale:'5s',patch_refs:['patch:'+g]},local_control_patches:[{patch_ref:'patch:'+g,plane_ref:p,primitive_refs:[x,y]}],primitives:[x,y].map(identity=>({identity,semantic_type:'code',relationships:[],operations:['TRANSFORM','SELECT'],authority:{visibility:'PUBLIC',effect_ceiling:'READ_ONLY'},state:'CURRENT',content:{text:'original:'+identity},geometry:{x:0,y:0},style:{}})),projection_recipes:[{projection_ref:r,artifact_ref:a,kind:'microsite',primitive_refs:[x,y]}],lineage:{source_generation:g,digest:'synthetic:'+g},authority:{visibility:'PUBLIC',effect_ceiling:'READ_ONLY'},receipts:[]};
+ assert.equal(validateUniversalArtifact(s).ok,true);
+ const original=JSON.stringify(s),command=(extra={})=>({operation_ref:'op:'+g,actor:{kind:'human',ref:'fixture-human:'+g},primitive_ref:x,operation:'TRANSFORM',args:{path:'content.text',value:'changed:'+g},...extra}),exact=()=>command({expected_generation:g,expected_revision:v});
+ const first=()=>executeUniversalPrimitiveOperation(s,exact());
+ const reject=(src,c,regex)=>{const b=JSON.stringify(src);assert.throws(()=>executeUniversalPrimitiveOperation(src,c),regex);assert.equal(JSON.stringify(src),b)};
+ test(g+' exact draft binding',()=>{const z=first();assert.equal(z.receipt.operation_ref,'op:'+g);assert.equal(z.receipt.source_generation,g);assert.equal(z.receipt.source_version_ref,v);assert.equal(z.receipt.preimage_binding_state,'DRAFT_COORDINATES_MATCH')});
+ test(g+' legacy edit stays unbound',()=>{const z=executeUniversalPrimitiveOperation(s,command());assert.equal(z.receipt.preimage_binding_state,'DRAFT_COORDINATES_UNBOUND');assert.equal(z.receipt.effect_ceiling,0)});
+ test(g+' duplicate same/different payload refused',()=>{const z=first();reject(z.artifact,exact(),/OPERATION_REF_ALREADY_USED/);reject(z.artifact,{...exact(),args:{path:'content.text',value:'different'}},/OPERATION_REF_ALREADY_USED/)});
+ test(g+' padded historical alias refused',()=>{const z=first();const next=JSON.parse(JSON.stringify(z.artifact));next.receipts[0].operation_ref=' '+exact().operation_ref+' ';reject(next,exact(),/OPERATION_REF_ALREADY_USED/)});
+ test(g+' missing ref refused',()=>{const c=exact();delete c.operation_ref;reject(s,c,/OPERATION_REF_REQUIRED/)});
+ test(g+' whitespace ref refused',()=>reject(s,{...exact(),operation_ref:'   '},/OPERATION_REF_REQUIRED/));
+ test(g+' object ref refused',()=>reject(s,{...exact(),operation_ref:{id:g}},/OPERATION_REF_REQUIRED/));
+ test(g+' stale generation refused',()=>reject(s,{...exact(),expected_generation:'old:'+g},/PRIMITIVE_DRAFT_PREIMAGE_MISMATCH/));
+ test(g+' stale version refused',()=>reject(s,{...exact(),expected_revision:'old:'+v},/PRIMITIVE_DRAFT_PREIMAGE_MISMATCH/));
+ test(g+' partial explicit coordinates refused',()=>{const c=exact();delete c.expected_revision;reject(s,c,/PRIMITIVE_DRAFT_PREIMAGE_MISMATCH/)});
+ test(g+' missing source generation refused',()=>{const z=structuredClone(s);delete z.lineage.source_generation;reject(z,exact(),/PRIMITIVE_DRAFT_PREIMAGE_MISMATCH/)});
+ test(g+' sibling has own operation',()=>{const z=first();const q=executeUniversalPrimitiveOperation(z.artifact,{...exact(),operation_ref:'op:sibling:'+g,primitive_ref:y});assert.equal(q.artifact.receipts.length,2);assert.equal(q.artifact.primitives[0].content.text,'changed:'+g);assert.equal(q.artifact.primitives[1].content.text,'changed:'+g)});
+ test(g+' no auth or custody',()=>{const z=first();assert.equal(z.receipt.effect_ceiling,0);assert.equal(z.receipt.bins_digest_state,'PENDING_BINS_CUSTODY');assert.equal(z.receipt.before_digest_ref,null);assert.equal(z.receipt.after_digest_ref,null);assert.deepEqual(z.artifact.authority,s.authority)});
+ test(g+' unchanged source object',()=>{first();assert.equal(JSON.stringify(s),original)});
+ test(g+' serialized artifact projection fresh readback',()=>{const z=first();const reopened=JSON.parse(JSON.stringify(z.artifact));const proj=JSON.parse(JSON.stringify(compileUniversalProjection(reopened,r)));assert.equal(reverseUniversalProjectionReadback(reopened,proj).ok,true);assert.equal(reopened.primitives.length,2);assert.equal(reopened.receipts.length,1)});
+}
+assert.equal(pass+fail,45);
+assert.equal(fail,0,'PRIMITIVE_DRAFT_GUARD_REGRESSION');
+return pass+fail;
+})();
+
+console.log(JSON.stringify({schema:'xiio.sdk.universal-primitive-executor-check/v1',state:'PASS',shared_plane:'5s',human_ai_same_ids:true,template_rig:true,contextual_z2:true,self_describing_tools:true,tool_publisher_projection:true,publisher_projection:true,public_relationship_refs:true,explicit_unknown_state:true,reverse_readback_same_ids:true,reverse_readback_recipe_lineage_hostiles:readbackHostiles.length,draft_guard_denominator:draftGuardDenominator,public_subset_preserved:true,visibility_before_render:true,unadmitted_tools_hidden:true,editor_ops:'CREATE_DUPLICATE_ORDER_DELETE',z_not_order:true,bins_digest_authority:'PENDING_BINS_CUSTODY',browser_safe:true,effects:0}));
 

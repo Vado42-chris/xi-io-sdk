@@ -65,6 +65,14 @@ export function executeUniversalPrimitiveOperation(source,command){
   const before=validateUniversalArtifact(source);
   if(!before.ok) throw new Error(`SOURCE_INVALID:${before.first_red}`);
   if(!command?.actor||!['human','ai'].includes(command.actor.kind)||!command.actor.ref) throw new Error('ACTOR_INVALID');
+  const operationRef=command.operation_ref;
+  const exactRef=value=>typeof value==='string'&&value.length>0&&value.trim()===value;
+  if(!exactRef(operationRef)) throw new Error('OPERATION_REF_REQUIRED');
+  if(list(source.receipts).some(r=>typeof r?.operation_ref==='string'&&r.operation_ref.trim()===operationRef)) throw new Error('OPERATION_REF_ALREADY_USED');
+  const sourceGeneration=source.lineage?.source_generation??null;
+  const sourceVersion=source.artifact?.version_ref??null;
+  const preimageSupplied=Object.prototype.hasOwnProperty.call(command,'expected_generation')||Object.prototype.hasOwnProperty.call(command,'expected_revision');
+  if(preimageSupplied&&(!exactRef(command.expected_generation)||!exactRef(command.expected_revision)||!exactRef(sourceGeneration)||!exactRef(sourceVersion)||command.expected_generation!==sourceGeneration||command.expected_revision!==sourceVersion)) throw new Error('PRIMITIVE_DRAFT_PREIMAGE_MISMATCH');
   const doc=clone(source);
   const artifactId=doc.artifact.artifact_ref;
   let primitiveId=command.primitive_ref||null;
@@ -110,7 +118,7 @@ export function executeUniversalPrimitiveOperation(source,command){
   if(doc.artifact.artifact_ref!==artifactId) throw new Error('IDENTITY_MUTATION_FORBIDDEN');
   const after=validateUniversalArtifact(doc);
   if(!after.ok) throw new Error(`RESULT_INVALID:${after.first_red}`);
-  const receipt={schema:'xiio.sdk.primitive-operation-receipt/v1',operation_ref:command.operation_ref,actor:command.actor,primitive_ref:primitiveId,artifact_ref:artifactId,operation:command.operation,bins_digest_state:'PENDING_BINS_CUSTODY',before_digest_ref:null,after_digest_ref:null,effect_ceiling:0};
+  const receipt={schema:'xiio.sdk.primitive-operation-receipt/v1',operation_ref:operationRef,source_generation:sourceGeneration,source_version_ref:sourceVersion,preimage_binding_state:preimageSupplied?'DRAFT_COORDINATES_MATCH':'DRAFT_COORDINATES_UNBOUND',actor:command.actor,primitive_ref:primitiveId,artifact_ref:artifactId,operation:command.operation,bins_digest_state:'PENDING_BINS_CUSTODY',before_digest_ref:null,after_digest_ref:null,effect_ceiling:0};
   doc.receipts=[...list(doc.receipts),receipt];
   return {artifact:doc,receipt};
 }
