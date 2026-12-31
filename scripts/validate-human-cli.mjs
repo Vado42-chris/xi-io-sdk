@@ -46,6 +46,10 @@ assert.ok([0,2].includes(runnerStatus.status));
 const runnerStatusJson=JSON.parse(runnerStatus.stdout);
 assert.equal(runnerStatusJson.schema,'xiio.cli.runner-status/v1');
 assert.equal(runnerStatusJson.provider_effect,false);
+assert.equal(runnerStatusJson.runner_kind,'GITHUB_ACTIONS');
+assert.ok(runnerStatusJson.native_runner.native_services.length > 0);
+assert.equal(runnerStatusJson.native_runner.assignment_discovery.current_assignment_verified,false);
+assert.equal(runnerStatusJson.native_runner.authority_granted,false);
 
 const runnerDiscover=run(['runner','discover']);
 assert.ok([0,2].includes(runnerDiscover.status));
