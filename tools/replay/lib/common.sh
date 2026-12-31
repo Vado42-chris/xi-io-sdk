@@ -175,83 +175,106 @@ replay_run_node_tests() {
   return 0
 }
 
-# Parse TAP (# pass / # fail and "not ok" names) from LOG into globals.
-# REPLAY_TAP_SEEN is 1 only when a node:test summary line is present.
+# Record each child independently; a successful sibling cannot hide an absent,
+# partial or failed child. The expected suites come from the existing pinned
+# baseline, not from the observed output.
+REPLAY_RECEIPTS=()
 replay_parse_tap() {
-  local log=$1
-  REPLAY_PASS=0
-  REPLAY_FAIL=0
-  REPLAY_TAP_SEEN=0
-  REPLAY_FAIL_NAMES=()
-  if [ ! -s "$log" ]; then
-    return 0
-  fi
-  if grep -qE '^# (pass|fail|tests) ' "$log"; then
-    REPLAY_TAP_SEEN=1
-  fi
-  # node:test prints a trailing plan summary; take the last # pass / # fail.
-  local p f
-  p=$(awk '/^# pass / { v=$3 } END { print v+0 }' "$log")
-  f=$(awk '/^# fail / { v=$3 } END { print v+0 }' "$log")
-  REPLAY_PASS=$p
-  REPLAY_FAIL=$f
-  # Collect failed test titles (skip the diagnostic "not ok" in YAML if any).
-  mapfile -t REPLAY_FAIL_NAMES < <(awk '
-    /^not ok / {
-      name=$0
-      sub(/^not ok [0-9]+ - /, "", name)
-      # Drop trailing "# time=..." annotations
-      sub(/[ \t]+#.*/, "", name)
-      print name
-    }
-  ' "$log")
+  local log=$1 baseline=$2 child=$3 exit_code=$4 row
+  row=$(python3 - "$log" "$baseline" "$child" "$exit_code" <<'PY'
+import json, re, sys
+from pathlib import Path
+log, baseline, child, code = sys.argv[1:]
+expected = json.loads(Path(baseline).read_text())["expected_suites"][child]
+assert type(expected) is int and expected > 0
+code = int(code)
+text = Path(log).read_text() if Path(log).is_file() else ""
+fields = ("tests", "pass", "fail", "cancelled", "skipped", "todo")
+matches = {k: re.findall(r"^# "+k+r" ([0-9]+)$", text, re.M) for k in fields}
+counts = {k: int(v[0]) if len(v)==1 else None for k,v in matches.items()}
+passed, failed = counts["pass"] or 0, counts["fail"] or 0
+names = [re.split(r"\s+#", m, 1)[0] for m in
+         re.findall(r"^\s*not ok [0-9]+ - ([^\n]+)$", text, re.M)]
+if not text.strip() or (counts["tests"] == 0 and passed == failed == 0):
+    status="UNRUN"
+elif (any(v is None for v in counts.values()) or counts["tests"] != expected
+      or passed+failed != expected or any(counts[k] != 0 for k in ("cancelled","skipped","todo"))
+      or len(names)!=failed or len(set(names))!=len(names)
+      or code != (1 if failed else 0)):
+    status="INVALID_RECEIPT"
+else:
+    status="OK"
+print(json.dumps(dict(child=child, expected=expected, observed=counts["tests"],
+    passed=passed, failed=failed, failure_names=names, exit_code=code, status=status)))
+PY
+)
+  REPLAY_RECEIPTS+=("$row")
 }
 
-# Compare fail names against a baseline JSON { "known_failures": ["..."] }.
-# Sets REPLAY_NEW_FAILURES (array) and prints one JSON line, then exits 0/1.
+# The existing dispatcher emits a distinct typed, no-effect JSON receipt.
+replay_parse_dispatch() {
+  local log=$1 baseline=$2 child=$3 exit_code=$4 row
+  row=$(python3 - "$log" "$baseline" "$child" "$exit_code" <<'PY'
+import json, sys
+from pathlib import Path
+log, baseline, child, code = sys.argv[1:]
+expected = json.loads(Path(baseline).read_text())["expected_suites"][child]
+assert type(expected) is int and expected > 0
+code=int(code)
+try:
+    d=json.loads(Path(log).read_text())
+except (OSError, ValueError):
+    d=None
+valid = (isinstance(d,dict) and d.get("schema")=="xiio.switchboard.ward-deployment-dispatch-check/v1"
+    and type(d.get("checks")) is int and d["checks"]==expected
+    and type(d.get("code_failure")) is int and d["code_failure"]==0 and code==0
+    and d.get("mock_deps") is True and d.get("real_deploy") is False
+    and d.get("level9") is False and d.get("original_work_apply_return") is False)
+print(json.dumps(dict(child=child, expected=expected,
+    observed=d.get("checks") if isinstance(d,dict) else None,
+    passed=expected if valid else 0,
+    failed=d["code_failure"] if isinstance(d,dict) and type(d.get("code_failure")) is int and d["code_failure"]>0 else 0,
+    failure_names=[],
+    exit_code=code, status="OK" if valid else "INVALID_RECEIPT")))
+PY
+)
+  REPLAY_RECEIPTS+=("$row")
+}
+
+# Compare completed named failures against the existing pinned baseline. The
+# entire child denominator must exist before any result can be accepted.
 replay_emit_and_exit() {
   local lane=$1 commit=$2 baseline=$3
-  local nodever known new_json exitc
-  nodever=$(node -v)
-  known='[]'
-  if [ -f "$baseline" ]; then
-    known=$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get("known_failures",[])))' "$baseline")
-  fi
-  new_json=$(python3 -c '
+  python3 - "$lane" "$commit" "$(node -v)" "$baseline" "${REPLAY_RECEIPTS[@]}" <<'PY'
 import json,sys
-known=set(json.loads(sys.argv[1]))
-fails=json.loads(sys.argv[2])
-new=[n for n in fails if n not in known]
-print(json.dumps(new, separators=(",", ":")))
-' "$known" "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "${REPLAY_FAIL_NAMES[@]+"${REPLAY_FAIL_NAMES[@]}"}")")
-  # 0 tests, or no parseable # pass/# fail/# tests (those default to 0+0).
-  local status="OK"
-  if [ $((REPLAY_PASS + REPLAY_FAIL)) -eq 0 ]; then
+from pathlib import Path
+lane,commit,node,baseline,*rows=sys.argv[1:]
+b=json.loads(Path(baseline).read_text())
+children=b["expected_suites"]
+receipts=[json.loads(row) for row in rows]
+observed=[r["child"] for r in receipts]
+passed=sum(r["passed"] for r in receipts)
+failed=sum(r["failed"] for r in receipts)
+known=set(b["known_failures"])
+new=[n for r in receipts for n in r["failure_names"] if n not in known]
+complete=(b["lane"]==lane and b["commit"]==commit and len(observed)==len(set(observed))
+          and set(observed)==set(children)
+          and all(r["expected"]==children[r["child"]] for r in receipts))
+if not complete:
+    status="INVALID_RECEIPT"
+elif all(r["status"]=="UNRUN" for r in receipts):
     status="UNRUN"
-  fi
-  python3 -c '
-import json,sys
-out={
-  "lane": sys.argv[1],
-  "commit": sys.argv[2],
-  "node": sys.argv[3],
-  "passed": int(sys.argv[4]),
-  "failed": int(sys.argv[5]),
-  "new_failures": json.loads(sys.argv[6]),
-  "status": sys.argv[7],
-}
-print(json.dumps(out, separators=(",", ":")))
-sys.exit(0 if out["status"]=="OK" and not out["new_failures"] else 1)
-' "$lane" "$commit" "$nodever" "$REPLAY_PASS" "$REPLAY_FAIL" "$new_json" "$status"
-}
-
-# Merge two TAP parses by summing pass/fail and concatenating fail names.
-replay_add_tap() {
-  local add_pass=$1 add_fail=$2
-  shift 2
-  REPLAY_PASS=$((REPLAY_PASS + add_pass))
-  REPLAY_FAIL=$((REPLAY_FAIL + add_fail))
-  if [ $# -gt 0 ]; then
-    REPLAY_FAIL_NAMES+=("$@")
-  fi
+elif any(r["status"]!="OK" for r in receipts):
+    status="INVALID_RECEIPT"
+elif new:
+    status="FAIL"
+elif failed:
+    status="KNOWN_FAILURES"
+else:
+    status="OK"
+out=dict(lane=lane,commit=commit,node=node,passed=passed,failed=failed,
+         new_failures=new,status=status,suites=receipts)
+print(json.dumps(out,separators=(",",":")))
+sys.exit(0 if status in ("OK","KNOWN_FAILURES") else 1)
+PY
 }

@@ -19,5 +19,5 @@ replay_clone_pin "$URL_SDK" "$PIN_SDK" "$SRC"
 LOG=$REPLAY_DIR/logs/dataforge.tap
 replay_run_node_tests "$SRC" "$LOG" \
   --test packages/dataforge-schemas/test/dataforge-ingest.test.mjs
-replay_parse_tap "$LOG"
+replay_parse_tap "$LOG" "$REPLAY_ROOT/baselines/dataforge.json" dataforge "$REPLAY_NODE_EXIT"
 replay_emit_and_exit dataforge "$PIN_SDK" "$REPLAY_ROOT/baselines/dataforge.json"

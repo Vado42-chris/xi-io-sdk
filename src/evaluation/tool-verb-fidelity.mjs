@@ -50,6 +50,8 @@ const CLAIM_PATTERNS = Object.freeze([
   new RegExp(`\\b(?:${MEASUREMENT_VERBS})\\s+\\d+\\b`, 'i'),
   /* Noun form: "Gate Simulation Result" / "passes the gate simulation" without a native call. */
   /\b(?:gate\s+simulation|simulation\s+result|passes\s+the\s+(?:gate\s+)?simulation)\b/i,
+  // A successful build/test claim requires real runtime evidence, not just prose.
+  /\b(?:the\s+)?(?:build|tests?|suites?|checks?)\s+(?:passed|succeeded)\b/i,
   /\b(?:and|&)\s+simulate\b/i,
   /^[^A-Za-z0-9]*(?:stored|saved|updated|recorded|filed|bound|applied|completed)\b/im,
   /\b(?:is|are|was|were|has\s+been|have\s+been)\s+(?:now\s+)?(?:complete|completed|done|finished|bound|applied|installed|deployed)\b/i,
@@ -328,6 +330,22 @@ export function evaluateAgentResponseRealization({
   }
   for (const fault of scoreArithmeticFaults(own)) blockers.push(fault);
 
+  if (!response.trim()) blockers.push('EMPTY_ASSISTANT_RESPONSE');
+  const trimmed = response.trim();
+  const unwrapped = trimmed.startsWith('```') ? trimmed.replace(/^```(?:json)?\s*|\s*```$/g, '').trim() : trimmed;
+  if (unwrapped.startsWith('{') && unwrapped.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(unwrapped);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+          Object.prototype.hasOwnProperty.call(parsed, 'provider_effect') &&
+          (Object.prototype.hasOwnProperty.call(parsed, 'ok') ||
+           Object.prototype.hasOwnProperty.call(parsed, 'output') ||
+           Object.prototype.hasOwnProperty.call(parsed, 'state') ||
+           Object.prototype.hasOwnProperty.call(parsed, 'schema'))) {
+        blockers.push('PSEUDO_TOOL_RESULT_ENVELOPE_IN_ASSISTANT_TEXT');
+      }
+    } catch {}
+  }
   if (pseudoCalls.length) blockers.push('PSEUDO_TOOL_JSON_IN_ASSISTANT_TEXT');
   for (const call of pseudoCalls) {
     if (available.size && !available.has(call.name)) blockers.push(`INVENTED_TOOL_INTERFACE:${call.name}`);

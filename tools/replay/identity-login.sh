@@ -43,5 +43,5 @@ replay_run_node_tests "$SRC" "$LOG" \
   scripts/test-identity-web-sign-in.mjs \
   scripts/test-identity-server-e2e.mjs \
   scripts/test-identity-account-entry.mjs
-replay_parse_tap "$LOG"
+replay_parse_tap "$LOG" "$REPLAY_ROOT/baselines/identity-login.json" identity "$REPLAY_NODE_EXIT"
 replay_emit_and_exit identity-login "$PIN_NET" "$REPLAY_ROOT/baselines/identity-login.json"

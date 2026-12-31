@@ -36,10 +36,7 @@ replay_run_node_tests "$SWB" "$LOG1" \
   tests/device-file-drop.e2e.test.mjs \
   tests/device-mcp.test.mjs \
   tests/device-broker-requester-custody.test.mjs
-replay_parse_tap "$LOG1"
-PASS1=$REPLAY_PASS FAIL1=$REPLAY_FAIL
-NAMES1=("${REPLAY_FAIL_NAMES[@]+"${REPLAY_FAIL_NAMES[@]}"}")
-EXIT1=${REPLAY_NODE_EXIT:-0}
+replay_parse_tap "$LOG1" "$REPLAY_ROOT/baselines/connector.json" switchboard "$REPLAY_NODE_EXIT"
 
 LOG2=$REPLAY_DIR/logs/connector-ward.tap
 replay_run_node_tests "$WARD" "$LOG2" \
@@ -47,15 +44,6 @@ replay_run_node_tests "$WARD" "$LOG2" \
   test/custody-drop-destination.test.mjs \
   test/admission/file-drop-admission.test.mjs \
   test/admission/producer-candidate.test.mjs
-replay_parse_tap "$LOG2"
-PASS2=$REPLAY_PASS FAIL2=$REPLAY_FAIL
-NAMES2=("${REPLAY_FAIL_NAMES[@]+"${REPLAY_FAIL_NAMES[@]}"}")
-EXIT2=${REPLAY_NODE_EXIT:-0}
-
-REPLAY_PASS=0
-REPLAY_FAIL=0
-REPLAY_FAIL_NAMES=()
-replay_add_tap "$PASS1" "$FAIL1" "${NAMES1[@]+"${NAMES1[@]}"}"
-replay_add_tap "$PASS2" "$FAIL2" "${NAMES2[@]+"${NAMES2[@]}"}"
+replay_parse_tap "$LOG2" "$REPLAY_ROOT/baselines/connector.json" ward "$REPLAY_NODE_EXIT"
 
 replay_emit_and_exit connector "$PIN_SWB" "$REPLAY_ROOT/baselines/connector.json"

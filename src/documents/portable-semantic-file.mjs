@@ -11,7 +11,18 @@ function arr(v,k){if(!Array.isArray(v))throw new TypeError(k+'_INVALID');return 
 function obj(v,k){if(!v||typeof v!=='object'||Array.isArray(v))throw new TypeError(k+'_INVALID');return v;}
 export function semanticContentDigest(payload){return crypto.createHash('sha256').update(JSON.stringify(snapshotSemanticPayload(payload))).digest('hex');}
 function binding(row,k){obj(row,k);return Object.freeze({ref:text(row.ref,k+'_ref',1024),generation:text(row.generation,k+'_generation',512),role:row.role?text(row.role,k+'_role',128):null});}
-function projection(row,k){obj(row,k);return Object.freeze({ref:text(row.ref,k+'_ref',1024),generation:row.generation?text(row.generation,k+'_generation',512):null,kind:text(row.kind,k+'_kind',128)});}
+function projection(row,k){
+ obj(row,k);
+ const out={ref:text(row.ref,k+'_ref',1024),generation:row.generation?text(row.generation,k+'_generation',512):null,kind:text(row.kind,k+'_kind',128)};
+ // Optional, generic projection evidence; not semantic identity or authority.
+ // Omission preserves the previous wire shape. A supplied digest is retained,
+ // validated, and snapshotted once, rather than discarded before readback.
+ if(Object.hasOwn(row,'digest')){
+  const supplied=row.digest;
+  out.digest=digest(supplied,k+'_digest');
+ }
+ return Object.freeze(out);
+}
 export function PortableSemanticFile(input={}){
  const payload=obj(input.payload,'payload');
  // Detach caller-owned values before assessing the digest. Re-reading a

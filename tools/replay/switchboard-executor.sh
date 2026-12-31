@@ -26,10 +26,7 @@ replay_apply_patch "$SWB" "$PATCH"
 LOG=$REPLAY_DIR/logs/switchboard-executor.tap
 replay_run_node_tests "$SWB" "$LOG" \
   --test tests/ward-deployment-pre-effect.test.mjs
-replay_parse_tap "$LOG"
-PASS_T=$REPLAY_PASS FAIL_T=$REPLAY_FAIL
-NAMES_T=("${REPLAY_FAIL_NAMES[@]+"${REPLAY_FAIL_NAMES[@]}"}")
-EXIT_T=${REPLAY_NODE_EXIT:-0}
+replay_parse_tap "$LOG" "$REPLAY_ROOT/baselines/switchboard-executor.json" executor "$REPLAY_NODE_EXIT"
 
 CHECK_LOG=$REPLAY_DIR/logs/switchboard-executor-dispatch.json
 set +e
@@ -40,30 +37,6 @@ set +e
 EXIT_C=$?
 set -e
 
-CHECK_PASS=0
-CHECK_FAIL=0
-CHECK_NAMES=()
-if python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$CHECK_LOG" 2>/dev/null; then
-  read -r CHECK_PASS CHECK_FAIL < <(python3 -c '
-import json,sys
-d=json.load(open(sys.argv[1]))
-total=int(d.get("checks") or 0)
-fail=int(d.get("code_failure") or 0)
-print(total-fail, fail)
-' "$CHECK_LOG")
-  if [ "$CHECK_FAIL" -ne 0 ] || [ "$EXIT_C" -ne 0 ]; then
-    CHECK_NAMES+=("check-ward-deployment-dispatch")
-    if [ "$CHECK_FAIL" -eq 0 ]; then CHECK_FAIL=1; CHECK_PASS=$((CHECK_PASS > 0 ? CHECK_PASS - 1 : 0)); fi
-  fi
-else
-  CHECK_FAIL=1
-  CHECK_NAMES+=("check-ward-deployment-dispatch: no JSON receipt (exit $EXIT_C)")
-fi
-
-REPLAY_PASS=0
-REPLAY_FAIL=0
-REPLAY_FAIL_NAMES=()
-replay_add_tap "$PASS_T" "$FAIL_T" "${NAMES_T[@]+"${NAMES_T[@]}"}"
-replay_add_tap "$CHECK_PASS" "$CHECK_FAIL" "${CHECK_NAMES[@]+"${CHECK_NAMES[@]}"}"
+replay_parse_dispatch "$CHECK_LOG" "$REPLAY_ROOT/baselines/switchboard-executor.json" dispatch "$EXIT_C"
 
 replay_emit_and_exit switchboard-executor "$PIN_SWB" "$REPLAY_ROOT/baselines/switchboard-executor.json"
