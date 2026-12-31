@@ -1,6 +1,10 @@
 [data-xiui="icon-button"] { appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-width: 2.5rem; min-height: 2.5rem; border: 1px solid var(--xiui-line, currentColor); border-radius: .65rem; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 [data-xiui="icon-button"]:disabled { cursor: not-allowed; opacity: .5; }
 [data-xiui="icon-button"]:focus-visible, [data-xiui="tabs"] [role="tab"]:focus-visible, [data-xiui="scroll-region"]:focus-visible, [data-xiui-toast-dismiss]:focus-visible { outline: 3px solid color-mix(in srgb, var(--xiui-accent, currentColor) 70%, white); outline-offset: 2px; }
+:where(.xiio-surface) [data-xiui="icon-button"]:focus-visible, :where(.xiio-surface) [data-xiui="tabs"] [role="tab"]:focus-visible, :where(.xiio-surface) [data-xiui="scroll-region"]:focus-visible, :where(.xiio-surface) [data-xiui-toast-dismiss]:focus-visible {
+  outline: var(--xiio-focus-ring-width, 3px) solid var(--xiio-focus-ring-color, color-mix(in srgb, var(--xiui-accent, currentColor) 70%, white));
+  outline-offset: var(--xiio-focus-ring-offset, 2px);
+}
 [data-xiui="drawer"] { position: fixed; inset: 0; z-index: 40; pointer-events: none; }
 [data-xiui="drawer"][aria-hidden="true"] { visibility: hidden; }
 [data-xiui="drawer"][aria-hidden="false"] { pointer-events: auto; visibility: visible; }
