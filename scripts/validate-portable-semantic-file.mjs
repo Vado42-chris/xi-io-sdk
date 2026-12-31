@@ -95,6 +95,31 @@ assert.equal('punchcard' in withProjection,false);
 assert.equal('checklist' in withProjection,false);
 assert.equal('cube' in withProjection,false);
 
+// Projection evidence is optional, retained exactly through either projection
+// path and never becomes semantic identity or authority. This guards the
+// same shared projection function used by producers and receiving consumers.
+for (const [field, prefix] of [['projection_refs', 'projection'], ['provider_projections', 'provider']]) {
+ const row={ref:'synthetic:'+field,generation:'projection:g1',kind:'synthetic-variable-projection'};
+ const oldShape=PortableSemanticFile({...base,[field]:[row]});
+ assert.deepEqual(oldShape[field][0],row);
+ const sha='A'.repeat(64);
+ const output=PortableSemanticFile({...base,[field]:[{...row,digest:sha}]});
+ assert.equal(output[field][0].digest,sha.toLowerCase());
+ assert.equal(output.content_digest,oldShape.content_digest);
+ assert.equal(output.authority_granted,false);
+ assert.equal(PortableSemanticFile(JSON.parse(JSON.stringify(output)))[field][0].digest,sha.toLowerCase());
+ assert(Object.isFrozen(output[field][0]));
+ for (const invalid of [null,undefined,'',1,{},'a'.repeat(63),'z'.repeat(64)]) {
+  assert.throws(()=>PortableSemanticFile({...base,[field]:[{...row,digest:invalid}]}),
+    new RegExp(prefix+'_0_digest_INVALID'));
+ }
+ let reads=0;
+ Object.defineProperty(row,'digest',{enumerable:true,get(){return ++reads===1?sha:'f'.repeat(64)}});
+ const bound=PortableSemanticFile({...base,[field]:[row]});
+ assert.equal(reads,1);
+ assert.equal(bound[field][0].digest,sha.toLowerCase());
+}
+
 console.log(JSON.stringify({status:'PASS',hostiles:17,nested_mutation_refusals:3,caller_accessor_reads:changingReads,file_schema:a.schema,semantic_digest:a.content_digest,effects:0}));
 
 

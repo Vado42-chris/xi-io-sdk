@@ -91,8 +91,8 @@ function effectReconciliation(input) {
 }
 
 function sourceBacklog(input) {
-  return rows(input.backlog).map((item) => ({
-    id: clean(item.id) ?? clean(item.work_ref) ?? 'UNKNOWN_WORK',
+  return rows(input.backlog).filter((item) => clean(item.id) || clean(item.work_ref)).map((item) => ({
+    id: clean(item.id) ?? clean(item.work_ref),
     state: state(item.state),
     priority: Number.isFinite(item.priority) ? item.priority : null,
     wake_when: clean(item.wake_when),
@@ -301,14 +301,22 @@ function applySatisfiedSeams(input, rejoin) {
   // Required work becomes DONE only after RETURN, APPLY_RETURN and consumer
   // readback have all completed for the exact current seam generation.
   if (!rejoin.current_seam_refs.length) return input;
+  const slot = Object.getOwnPropertyDescriptor(input, 'backlog');
+  if (!slot || !Object.hasOwn(slot, 'value') || !Array.isArray(slot.value)) return input;
   const consumed = new Set(rejoin.current_seam_refs);
-  return {
-    ...input,
-    backlog: rows(input.backlog).map((item) => {
-      const id = clean(item.id) ?? clean(item.work_ref);
-      return id && consumed.has(id) ? { ...item, state: 'DONE' } : item;
-    }),
-  };
+  // Preserve missing, sparse and malformed denominator slots through seam
+  // application. Filtering before the cycle would turn unknown into empty.
+  const descriptors = Object.getOwnPropertyDescriptors(slot.value);
+  for (const [key, itemSlot] of Object.entries(descriptors)) {
+    const index = Number(key);
+    if (!Number.isInteger(index) || index < 0 || index >= slot.value.length ||
+        String(index) !== key || !Object.hasOwn(itemSlot, 'value')) continue;
+    const item = itemSlot.value;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const id = clean(item.id) ?? clean(item.work_ref);
+    if (id && consumed.has(id)) descriptors[key] = { ...itemSlot, value: { ...item, state: 'DONE' } };
+  }
+  return { ...input, backlog: Object.defineProperties([], descriptors) };
 }
 
 function waitDisposition(cycle, backlog, action) {
@@ -360,13 +368,41 @@ function waitDisposition(cycle, backlog, action) {
   return { stop_class: 'CONTINUE', yield_allowed: false, action: 'RECOMPUTE_FRONTIER', waits: [] };
 }
 
-function nextPacket(cycle, backlog, action, reconciliation, rejoin) {
+function retainUnresolvedRejoinContext(stop, rejoin) {
+  if (!stop.yield_allowed || !rejoin.unresolved_seam_refs.length) return stop;
+  const unresolved = new Set(rejoin.unresolved_seam_refs);
+  const seams = rejoin.seams.filter((seam) => unresolved.has(seam.seam_ref));
+  const seamWaits = seams.map((seam) => ({
+    id: seam.seam_ref,
+    seam_ref: seam.seam_ref,
+    state: seam.state,
+    wake_when: seam.wake_receipt_ref,
+    wake_receipt_ref: seam.wake_receipt_ref,
+  }));
+  const waits = [...stop.waits, ...seamWaits];
+  if ((stop.stop_class === 'TERMINAL' || stop.stop_class === 'OWNER_ONLY') &&
+      seams.every((seam) => seam.owner_required)) {
+    return { stop_class: 'OWNER_ONLY', yield_allowed: true, action: null, waits };
+  }
+  if (waits.every((wait) => wait.wake_when)) {
+    return { stop_class: 'TRUE_WAIT', yield_allowed: true, action: null, waits };
+  }
+  // Missing a current rejoin wake is not closure and not permission to act.
+  // Reconcile exact seam context through a read-only packet; leave known
+  // runnable siblings and explicit qualified return actions ahead of this.
+  const target = seams.find((seam) => !seam.wake_receipt_ref) ?? seams[0];
+  return { stop_class: 'CONTINUE', yield_allowed: false, action: 'RESOLVE_CURRENTNESS',
+    waits: [], context_seam_ref: target.seam_ref };
+}
+
+function nextPacket(cycle, backlog, action, reconciliation, rejoin, contextSeamRef = null) {
   const selected = selectedWork(cycle);
   const resolver = resolverTarget(backlog, action);
   const seamTarget = rejoin.next_action && rejoin.next_action.action === action ? rejoin.next_action : null;
+  const contextSeam = contextSeamRef ? rejoin.seams.find((seam) => seam.seam_ref === contextSeamRef) : null;
   const target = action === 'EXECUTE_WORK' ? selected : resolver;
   const reconciling = action === 'RECONCILE_EFFECT';
-  const seamReconciling = ['VERIFY_SEAM_RECEIPT', 'VERIFY_CONSUMER_READBACK', 'RESOLVE_SEAM'].includes(action);
+  const seamReconciling = Boolean(contextSeam) || ['VERIFY_SEAM_RECEIPT', 'VERIFY_CONSUMER_READBACK', 'RESOLVE_SEAM'].includes(action);
   const pureReturn = action === 'COMPILE_RETURN';
   const applyReturn = action === 'APPLY_RETURN';
   const packet = {
@@ -379,7 +415,7 @@ function nextPacket(cycle, backlog, action, reconciliation, rejoin) {
     work_ref: target?.id ?? null,
     work_priority: target?.priority ?? null,
     resolver_target_state: resolver?.state ?? null,
-    seam_ref: seamTarget?.seam_ref ?? null,
+    seam_ref: seamTarget?.seam_ref ?? contextSeam?.seam_ref ?? null,
     receipt_ref: seamTarget?.receipt_ref ?? null,
     return_ref: seamTarget?.return_ref ?? null,
     phase_event: cycle.phase_event,
@@ -415,8 +451,8 @@ export function compileContinuationDirective(input) {
   const rejoinAction = rejoin.next_action?.action ?? null;
   const initialAction = reconciliation.reconciliation_required
     ? 'RECONCILE_EFFECT'
-    : rejoinAction ?? (allOwnerOnly(backlog) ? null : machineAction(cycle));
-  const stop = waitDisposition(cycle, backlog, initialAction);
+    : rejoinAction ?? (allOwnerOnly(backlog) && cycle.denominator_gaps.length === 0 ? null : machineAction(cycle));
+  const stop = retainUnresolvedRejoinContext(waitDisposition(cycle, backlog, initialAction), rejoin);
   const continueWithoutOwner = stop.stop_class === 'CONTINUE';
   const ownerHeartbeatBug = continueWithoutOwner && heartbeatCount > 0;
   const effectReconciliationBug = reconciliation.reconciliation_required;
@@ -426,7 +462,7 @@ export function compileContinuationDirective(input) {
     ...(effectReconciliationBug ? ['EFFECT_UNKNOWN_REQUIRES_RECONCILIATION'] : []),
     ...(outstandingRejoinBug ? ['STALE_WAIT_AFTER_VERIFIED_RECEIPT'] : []),
   ];
-  const packet = continueWithoutOwner ? nextPacket(cycle, backlog, stop.action, reconciliation, rejoin) : null;
+  const packet = continueWithoutOwner ? nextPacket(cycle, backlog, stop.action, reconciliation, rejoin, stop.context_seam_ref) : null;
 
   return {
     schema: SELF_DRIVE_DIRECTIVE_SCHEMA,

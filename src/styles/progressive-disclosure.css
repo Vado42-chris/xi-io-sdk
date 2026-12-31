@@ -16,6 +16,10 @@
   outline: 3px solid color-mix(in srgb, var(--xiui-accent, currentColor) 70%, white);
   outline-offset: 2px;
 }
+:where(.xiio-surface) [data-xiui="progressive-disclosure"] > summary:focus-visible {
+  outline: var(--xiio-focus-ring-width, 3px) solid var(--xiio-focus-ring-color, color-mix(in srgb, var(--xiui-accent, currentColor) 70%, white));
+  outline-offset: var(--xiio-focus-ring-offset, 2px);
+}
 
 [data-xiui="progressive-disclosure"] [data-xiui-disclosure-body] {
   padding: 0 1rem 1rem;
