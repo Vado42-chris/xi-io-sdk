@@ -3,6 +3,11 @@ import {readCurrentOnboarding} from './onboarding-current.mjs';
 export const CURRENT_WORK_ADMISSION_SCHEMA='xiio.sdk.current-work-admission/v1';
 const REF=/^[A-Za-z0-9][A-Za-z0-9:._/@+-]{0,255}$/;
 const forbidden=/token|password|secret|credential|api.?key|authorization/i;
+// The existing Switchboard device broker defines these receiving coordinates.
+const SWITCHBOARD_BROKER_SCHEMA='xiio.switchboard.device-broker/v1';
+const BROKER_ID=/^[A-Za-z0-9][A-Za-z0-9:_.-]{0,191}$/;
+const BROKER_DIGEST=/^[a-f0-9]{64}$/;
+const BROKER_JOB_STATES=new Set(['queued','in_flight','result_recorded','returned']);
 
 const fail=code=>{const e=new TypeError(code);e.code=code;throw e};
 const object=(v,c)=>{if(!v||typeof v!=='object'||Array.isArray(v))fail(c);return v};
@@ -29,9 +34,14 @@ function normalizeRequest(input){
     'work_generation','assignment_ref','authority_ref','admission_ref'
   ]) if(Object.prototype.hasOwnProperty.call(raw,forbiddenKey))
     fail('CURRENT_WORK_ADMISSION_CALLER_IDENTITY_FORBIDDEN');
-  const target_refs=Array.isArray(raw.target_refs)
-    ? Object.freeze(raw.target_refs.map((v,i)=>ref(v,`CURRENT_WORK_ADMISSION_TARGET_${i}_INVALID`)))
-    : Object.freeze([]);
+  if(!Array.isArray(raw.target_refs)||raw.target_refs.length<1||raw.target_refs.length>16)
+    fail('CURRENT_WORK_ADMISSION_TARGET_DENOMINATOR_INVALID');
+  const targets=raw.target_refs.map((v,i)=>{
+    if(typeof v!=='string'||!BROKER_ID.test(v))fail(`CURRENT_WORK_ADMISSION_TARGET_${i}_INVALID`);
+    return v;
+  });
+  if(new Set(targets).size!==targets.length)fail('CURRENT_WORK_ADMISSION_TARGET_DUPLICATE');
+  const target_refs=Object.freeze([...targets].sort());
   return Object.freeze({
     consumer_ref:ref(raw.consumer_ref,'CURRENT_WORK_ADMISSION_CONSUMER_REQUIRED'),
     operation_ref:ref(raw.operation_ref,'CURRENT_WORK_ADMISSION_OPERATION_REQUIRED'),
@@ -83,6 +93,8 @@ function normalizeRecorded(row){
   const x=object(row,'CURRENT_WORK_ADMISSION_RECORD_REQUIRED');
   secretFree(x);
   if(x.state!=='RECORDED')fail('CURRENT_WORK_ADMISSION_NOT_RECORDED');
+  if(typeof x.requestDigest!=='string'||!BROKER_DIGEST.test(x.requestDigest))
+    fail('CURRENT_WORK_ADMISSION_REQUEST_DIGEST_INVALID');
   return Object.freeze({
     job_ref:ref(x.jobRef,'CURRENT_WORK_ADMISSION_JOB_REQUIRED'),
     request_digest:ref(x.requestDigest,'CURRENT_WORK_ADMISSION_REQUEST_DIGEST_REQUIRED'),
@@ -93,7 +105,9 @@ function normalizeRecorded(row){
 function normalizeReadback(row,work,recorded,request){
   const x=object(row,'CURRENT_WORK_ADMISSION_READBACK_REQUIRED');
   secretFree(x);
+  if(x.schema!==SWITCHBOARD_BROKER_SCHEMA)fail('CURRENT_WORK_ADMISSION_READBACK_SCHEMA_INVALID');
   if(x.state!=='OBSERVED')fail('CURRENT_WORK_ADMISSION_READBACK_NOT_OBSERVED');
+  if(!BROKER_JOB_STATES.has(x.jobState))fail('CURRENT_WORK_ADMISSION_READBACK_STATE_INVALID');
   if(ref(x.jobRef,'CURRENT_WORK_ADMISSION_READBACK_JOB_REQUIRED')!==recorded.job_ref)
     fail('CURRENT_WORK_ADMISSION_READBACK_JOB_MISMATCH');
   if(ref(x.workRef,'CURRENT_WORK_ADMISSION_READBACK_WORK_REQUIRED')!==work.work_ref)

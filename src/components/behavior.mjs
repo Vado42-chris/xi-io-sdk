@@ -173,3 +173,25 @@ export function initXiUi(root = document, options = {}) {
     destroyDialogs();
   };
 }
+
+// Common presentation rule for an already-submitted operation. The caller
+// supplies owner evidence and product coordinates; this projection grants no
+// authority, does not read or write, and never authorizes resubmission.
+export function projectXiAttemptReadback({
+  expectedScope, expectedAttempt, observedScope, observedAttempt,
+  observedState, results, terminalFailureStates=[],
+}={}) {
+  const exact=typeof expectedScope==='string'&&expectedScope.length>0&&
+    typeof expectedAttempt==='string'&&expectedAttempt.length>0&&
+    expectedScope===observedScope&&expectedAttempt===observedAttempt;
+  const unknown=reason=>({state:'OUTCOME_UNKNOWN',retrySafe:false,reason});
+  if(!exact)return unknown('NO_MATCHING_ATTEMPT_RECEIPT');
+  if(!Array.isArray(terminalFailureStates)||!Array.from(terminalFailureStates).every(state=>typeof state==='string'&&state.trim()))
+    return unknown('INVALID_TERMINAL_FAILURE_STATES');
+  if(observedState!=='success')return terminalFailureStates.includes(observedState)
+    ? {state:'TERMINAL_FAILURE',retrySafe:false}
+    : unknown('ATTEMPT_NOT_CONFIRMED');
+  if(!Array.isArray(results)||results.length!==1||typeof results[0]!=='string'||!results[0].trim())
+    return unknown('EXPECTED_ONE_RESULT');
+  return {state:'RETURN_OBSERVED',retrySafe:false,result:results[0]};
+}

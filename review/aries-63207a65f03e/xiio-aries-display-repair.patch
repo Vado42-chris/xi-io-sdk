@@ -1,0 +1,166 @@
+--- a/bin/xi-local-agent.mjs
++++ b/bin/xi-local-agent.mjs
+@@ -518,7 +518,91 @@
+   };
+ }
+ 
+-async function chat(messages,{signal}={}){
++// Display-only repair: native dispatch, approval and session policy stay unchanged.
++function localVisibleText(value){
++  return String(value??'').replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g,'')
++    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'').replace(/\r\n/g,'\n')
++    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,'');
++}
++
++function safeReceiptCode(value){
++  return typeof value==='string'&&value.length<=160&&
++    /^[A-Z][A-Z0-9_]*(?::[A-Z0-9_]+){0,3}$/.test(value)?value:null;
++}
++
++function observeToolResult(name,encoded){
++  const tool=typeof name==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(name)?name:'UNKNOWN_TOOL';
++  let result;
++  try{result=JSON.parse(encoded);}catch{return {tool,status:'UNPARSEABLE_RESULT'};}
++  if(!result||typeof result!=='object'||Array.isArray(result))return {tool,status:'UNVERIFIED_RESULT'};
++  const payloads=[result];
++  let product=null;
++  if(Array.isArray(result.content))for(const part of result.content.slice(0,8)){
++    if(typeof part?.text!=='string'||part.text.length>16384)continue;
++    try{
++      const row=JSON.parse(part.text);
++      if(!row||typeof row!=='object'||Array.isArray(row))continue;
++      const match=/^xiio\.zed\.(publisher|articles|desktop)-health\/v1$/.exec(row.schema??'');
++      if(match&&tool==='xiio_'+match[1]+'_health'){product=row;payloads.push(row);}
++      else if(result.isError===true)payloads.push(row);
++    }catch{}
++  }
++  const failureStates=['BLOCKED','FAIL','FAILED','ERROR'];
++  const failed=payloads.some(row=>row.isError===true||row.ok===false||
++    failureStates.includes(row.state)||failureStates.includes(row.status))||
++    product?.reachable===false||product?.bound===false;
++  const observed={tool,status:failed?'BLOCKED_OR_ERROR':'RESULT_OBSERVED'};
++  for(const row of payloads){
++    for(const key of ['reason','code','first_red']){
++      if(Object.hasOwn(observed,key))continue;
++      const value=safeReceiptCode(row[key]);
++      if(value!==null)observed[key]=value;
++      else if(key==='first_red'&&Object.hasOwn(row,key)&&row[key]===null)observed[key]=null;
++    }
++  }
++  if(Number.isInteger(product?.http_status)&&
++    (product.http_status===0||(product.http_status>=100&&product.http_status<=599)))observed.http_status=product.http_status;
++  for(const key of ['reachable','bound','provider_effect','effect_performed','effect_authority','authority_granted']){
++    const row=payloads.find(value=>typeof value[key]==='boolean');
++    if(row)observed[key]=row[key];
++  }
++  return observed;
++}
++
++function createLocalTurnDisplay(out){
++  const color=Boolean(out.isTTY)&&process.env.TERM!=='dumb'&&!Object.hasOwn(process.env,'NO_COLOR');
++  const label=(value,tone)=>color?'\x1b[1;'+tone+'m'+value+'\x1b[0m':value;
++  const section=(title,tone,body)=>out.write('\n'+label('── '+title+' ──',tone)+'\n'+localVisibleText(body)+'\n');
++  let timer=null;
++  function finish(){
++    if(timer){clearInterval(timer);timer=null;out.write('\r\x1b[2K');}
++  }
++  function renderReceipts(rows){
++    if(!rows.length){section('Tool activity',93,'No tool call observed this turn.');return;}
++    const lines=rows.map(row=>{
++      const fields=[row.tool,row.status];
++      if(row.http_status!==undefined)fields.push(row.http_status===0?'HTTP 0 (no response)':'HTTP '+row.http_status);
++      for(const key of ['reason','code','first_red','reachable','bound','provider_effect','effect_performed','effect_authority','authority_granted']){
++        if(Object.hasOwn(row,key))fields.push(key+'='+String(row[key]));
++      }
++      return fields.join(' | ');
++    });
++    section('Observed tool results',rows.some(row=>row.status!=='RESULT_OBSERVED')?93:92,lines.join('\n'));
++  }
++  return {prompt:label('You',96)+' | xi> ',finish,
++    start(){
++      finish();
++      if(!color){out.write('Working locally with Ollama…\n');return;}
++      const began=Date.now();
++      const render=()=>out.write('\r\x1b[2K'+label('Working locally with Ollama…',93)+' '+Math.floor((Date.now()-began)/1000)+'s');
++      render();timer=setInterval(render,3000);timer.unref?.();
++    },
++    result(reply,rows){finish();renderReceipts(rows);section('@ibal reply',93,String(reply??'').trim()||'(No written reply.)');},
++    error(error,rows){finish();renderReceipts(rows);section('Turn stopped',91,String(error?.message||error));},
++  };
++}
++
++async function chat(messages,{signal,turnReceipts}={}){
+   const observedToolCalls=[];
+   for(let spin=0;spin<6;spin++){
+     if(signal?.aborted) throw new Error('TURN_ABORTED');
+@@ -544,6 +628,7 @@
+       let content;
+       try{content=JSON.stringify(await runLocalTool(name,call.function?.arguments));}
+       catch(e){content=JSON.stringify({ok:false,state:'BLOCKED',reason:e.message});}
++      if(turnReceipts) turnReceipts.push(observeToolResult(name,content));
+       messages.push({role:'tool',content});
+     }
+   }
+@@ -567,10 +652,11 @@
+ }
+ 
+ async function runOneShot(messages) {
++  const turnReceipts=[];
+   try {
+     const input = await readOneShotInput();
+     messages.push({role:'user',content:input});
+-    const content = await chat(messages);
++    const content = await chat(messages,{turnReceipts});
+     await save(messages.filter(m=>m.role!=='system'));
+     process.stdout.write(JSON.stringify({
+       schema:'xiio.cli.local-one-shot/v1',
+@@ -578,6 +664,8 @@
+       model,
+       workspace_ref:`sha256:${workspaceId}`,
+       execution:execute?'BOUNDED':'PREVIEW',
++      tool_receipts:turnReceipts,
++      tool_observation:turnReceipts.length?'OBSERVED':'NO_TOOL_CALL_OBSERVED',
+       result:content,
+       provider_effect:false,
+       automatic_cloud_fallback:false,
+@@ -591,6 +679,8 @@
+       model,
+       workspace_ref:`sha256:${workspaceId}`,
+       execution:execute?'BOUNDED':'PREVIEW',
++      tool_receipts:turnReceipts,
++      tool_observation:turnReceipts.length?'OBSERVED':'NO_TOOL_CALL_OBSERVED',
+       provider_effect:false,
+       automatic_cloud_fallback:false,
+     },null,2)+'\n');
+@@ -632,8 +722,9 @@
+   const runtime=await localRuntimeStatus();
+   const interactive=Boolean(process.stdin.isTTY);
+   const terminal=interactive && Boolean(process.stdout.isTTY);
++  const display=createLocalTurnDisplay(process.stdout);
+   const rawInput=createInteractiveInputStream(process.stdin);
+-  const rl=readline.createInterface({input:rawInput,output:process.stdout,terminal,prompt:'xi> '});
++  const rl=readline.createInterface({input:rawInput,output:process.stdout,terminal,prompt:display.prompt});
+   let inputClosed=false;
+   rl.once('close',()=>{inputClosed=true;});
+   const turnReader=createInteractiveTurnReader(rl,{rawInputStream:rawInput});
+@@ -700,14 +791,16 @@
+         continue;
+       }
+       messages.push({role:'user',content:input});
++      const turnReceipts=[];
+       try{
+-        const reply=await chat(messages);
+-        console.log(`\n@ibal\n${reply}\n`);
++        display.start();
++        const reply=await chat(messages,{turnReceipts});
++        display.result(reply,turnReceipts);
+         await save(messages.filter(m=>m.role!=='system'));
+       }catch(e){
+-        console.error(`\nXIIO_CLI_BLOCKED=${e.message}\n`);
++        display.error(e,turnReceipts);
+         if(!interactive){process.exitCode=1;break;}
+-      }
++      } finally{display.finish();}
+     }
+   } finally{
+     rl.close();

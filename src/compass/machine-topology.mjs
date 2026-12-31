@@ -214,3 +214,84 @@ export function prepareCargoExecution({
     authority_granted:false,
   };
 }
+
+/**
+ * Compare an observed machine binding against the registry's accepted generation.
+ * This is a read-only decision. The caller owns registry writes and authorization.
+ * A retained binding never authorizes access or substitutes for live storage.
+ */
+export function reconcileAcceptedMachineConfiguration({
+  accepted=null,observed=null,authorizedChange=null
+}={}){
+  const result=(state,first_red,binding=null)=>({
+    schema:'xiio.machine-configuration-reconciliation/v1',state,first_red,
+    accepted_generation:accepted?.generation||null,binding,
+    may_continue:state==='MATCH',provider_effect:false,authority_granted:false
+  });
+  if(!accepted || typeof accepted!=='object' ||
+     typeof accepted.generation!=='string'||!accepted.generation.trim()||
+     typeof accepted.install_root!=='string'||!path.isAbsolute(accepted.install_root)||
+     !path.isAbsolute(accepted.install_root)||path.normalize(accepted.install_root)!==accepted.install_root)
+    return result('UNBOUND','ACCEPTED_MACHINE_CONFIGURATION_UNBOUND');
+  const binding=Object.freeze({generation:accepted.generation,install_root:accepted.install_root});
+  if(!observed || observed.storage_state==='UNAVAILABLE')
+    return result('UNAVAILABLE','REGISTERED_STORAGE_UNAVAILABLE',binding);
+  if(observed.storage_state!=='AVAILABLE')
+    return result('UNBOUND','STORAGE_OBSERVATION_UNVERIFIED',binding);
+  if(typeof observed.install_root!=='string'||!path.isAbsolute(observed.install_root))
+    return result('DRIFT','OBSERVED_INSTALL_ROOT_INVALID',binding);
+  if(observed.install_root===process.cwd()||observed.install_root===os.homedir())
+    return result('DRIFT','WORKDIR_OR_HOME_FALLBACK_REFUSED',binding);
+  if(observed.install_root===accepted.install_root &&
+     observed.generation===accepted.generation)
+    return result('MATCH',null,binding);
+  // An authorization reference alone cannot promote a new generation.
+  // Promotion requires an independently qualified observation bound to both
+  // the previous accepted generation and the exact proposed new binding.
+  if(authorizedChange?.state==='QUALIFIED' &&
+     authorizedChange?.from_generation===accepted.generation &&
+     authorizedChange?.to_generation===observed.generation &&
+     authorizedChange?.install_root===observed.install_root &&
+     typeof authorizedChange?.authority_receipt_ref==='string' &&
+     authorizedChange.authority_receipt_ref.trim() &&
+     typeof authorizedChange?.qualification_receipt_ref==='string' &&
+     authorizedChange.qualification_receipt_ref.trim()){
+    return {...result('CHANGE_QUALIFIED','REGISTRY_PROMOTION_REQUIRED',binding),
+      proposed_binding:{generation:observed.generation,install_root:observed.install_root}};
+  }
+  return result('DRIFT','ACCEPTED_MACHINE_CONFIGURATION_MISMATCH',binding);
+}
+
+/**
+ * Universal receiving qualification. Every consumer independently observes
+ * the same registry generation; agreement between callers is not authority.
+ */
+export function reconcileMachineConfigurationConsumers({
+  accepted=null,consumers=[]
+}={}){
+  const fail=(first_red,results=[])=>({
+    schema:'xiio.machine-configuration-consumers/v1',state:'BLOCKED',
+    first_red,accepted_generation:accepted?.generation||null,results,
+    may_continue:false,authority_granted:false,provider_effect:false
+  });
+  if(!Array.isArray(consumers)||consumers.length===0)
+    return fail('MACHINE_CONSUMER_EVIDENCE_MISSING');
+  const seen=new Set(),results=[];
+  for(const entry of consumers){
+    if(typeof entry?.consumer_ref!=='string'||!entry.consumer_ref.trim()||
+       seen.has(entry.consumer_ref))
+      return fail('MACHINE_CONSUMER_IDENTITY_INVALID',results);
+    seen.add(entry.consumer_ref);
+    const decision=reconcileAcceptedMachineConfiguration({
+      accepted,observed:entry.observed
+    });
+    results.push({consumer_ref:entry.consumer_ref,state:decision.state,
+      first_red:decision.first_red,
+      observed_generation:entry.observed?.generation||null});
+    if(!decision.may_continue)
+      return fail('MACHINE_CONSUMER_'+decision.state,results);
+  }
+  return {schema:'xiio.machine-configuration-consumers/v1',state:'MATCH',
+    first_red:null,accepted_generation:accepted.generation,results,
+    may_continue:true,authority_granted:false,provider_effect:false};
+}

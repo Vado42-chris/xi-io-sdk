@@ -22,6 +22,7 @@ import { compileFlatpackContinuationPlan } from '../src/cadence/flatpack-continu
 import { compileMiniPromptStack, applyMiniPromptReceipt } from '../src/cadence/mini-prompt-stack.mjs';
 import { compileStudioHeadlessTopology, compileStudioRoster } from '../src/install/studio-headless-topology.mjs';
 import { compileLocalAgentServiceUnit } from '../src/install/local-agent-service.mjs';
+import {resolveSdkReceivingGeneration} from '../src/install/installer-dependency-binding-client.mjs';
 import { compileWorkEgressProjection } from '../src/work/egress.mjs';
 import { normalizeBaselineCommand, commandCatalog } from '../src/lexicon/baseline-commands.mjs';
 import { validateRotflDistributedAck, attachRotflContextToAckSet } from '../src/acks/distributed.mjs';
@@ -37,6 +38,7 @@ import {
   rotflMutationCommandClass,
 } from '../src/preflight/order-runtime.mjs';
 import { runCli, commandLexicon } from '../src/cli/public-exports.mjs';
+import {runDataForgeReopen} from '../src/dataforge/installed-headless-reader.mjs';
 import { recoverAriesRunner, discoverRunnerServices, discoverRunnerListener } from '../src/recovery/aries-runner.mjs';
 import { recoverInboxRuntime } from '../src/recovery/inbox-runtime.mjs';
 import { executePneuma } from '../src/runtime/pneuma-frontdoor.mjs';
@@ -117,6 +119,9 @@ Human registries:
   xi-io registry tools          Show local Ollama workspace tools
   xi-io registry sdk            Show exact public SDK callables
   xi-io registry primitives     Show public SDK primitive catalog
+  xi-io dataforge reopen --matter <matter:...> --record <ws:...>
+                                 First-party admitted record read; no native session copied
+      [--version-ref REF --record-generation REF --source-lineage-ref REF --payload-digest SHA256]
   xi-io doctor                  Show workspace/Ollama/tool readiness + disk-truth compass
   xi-io status --json           Read-only CLI/compass/Hex/Studio/Inbox status envelope
   xi-io search status            Read local Search runtime status
@@ -309,10 +314,8 @@ function writeOutput(value, out) {
 }
 
 function resolveSdkGeneration() {
-  const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-  const git=spawnSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8',timeout:5000});
-  if(git.status===0 && String(git.stdout||'').trim()) return String(git.stdout).trim();
-  return `sdk-package:${SDK_VERSION}`;
+  const received=resolveSdkReceivingGeneration({sdkRoot:path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')});
+  return received.test_fixture===true?null:received.generation;
 }
 
 function enforceRuntimeOor(argv) {
@@ -1820,6 +1823,9 @@ if (
     process.stdout.write(JSON.stringify(result,null,2)+'\n');
     process.exitCode = result.state === 'BLOCKED' ? 2 : 0;
   } else usage(1);
+} else if (top === 'dataforge') {
+  const result=await runDataForgeReopen(process.argv.slice(2));
+  emitCliResult('dataforge.reopen',result,{stable:true});
 } else if (top === 'sdk') {
   const argv = process.argv.slice(3);
   const call = argv.length === 1 && argv[0] === 'commands' ? ['--commands']
@@ -1953,8 +1959,14 @@ try {
       writeOutput(readRotflOrderRuntime({state_path:flags.state}), flags.out);
     } else if(sub==='init'){
       const input=readJson(flags.input,'--input');
+      const generation=resolveSdkGeneration();
+      if(!generation||(input.source_generation&&input.source_generation!==generation)){
+        emitCliResult('ack order init',{schema:'xiio.cli.rotfl-oor-block/v1',state:'BLOCKED',
+          first_red:!generation?'ROTFL_OOR_CURRENT_SOURCE_GENERATION_UNBOUND':'ROTFL_OOR_SOURCE_GENERATION_DRIFT'});
+        process.exit(2);
+      }
       writeOutput(initializeRotflOrderRuntime({
-        source_generation:input.source_generation || resolveSdkGeneration(),
+        source_generation:generation,
         managed_current:input.managed_current,
         state_path:flags.state,
       }), flags.out);

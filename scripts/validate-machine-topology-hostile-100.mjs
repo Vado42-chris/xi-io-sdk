@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { inspectMachineTopology } from '../src/compass/machine-topology.mjs';
+import { inspectMachineTopology, reconcileAcceptedMachineConfiguration, reconcileMachineConfigurationConsumers } from '../src/compass/machine-topology.mjs';
 
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'xiio-machine-topology-'));
 try{
@@ -72,6 +72,51 @@ opus = "=0.4.0"
   assert.equal(control.rust_requirements.gstreamer_min,'1.28');
   assert.equal(control.cells.find(x=>x.id==='GSTREAMER_METADATA').state,'PASS');
 
+  // Regression: preserve the user-approved install coordinate exactly, including spaces.
+  // The declared coordinate is not evidence that a volume is currently mounted.
+  const installRoot='/media/chrishallberg/Storage 22/001_Flatpack_installs';
+  const declared=path.resolve(installRoot);
+  assert.equal(declared,installRoot);
+  assert.equal(path.basename(declared),'001_Flatpack_installs');
+  assert.equal(path.basename(path.dirname(declared)),'Storage 22');
+  assert.notEqual(declared,path.resolve(process.cwd(),'001_Flatpack_installs'));
+  const registered={generation:'g1',install_root:'/media/chrishallberg/Storage 22/001_Flatpack_installs'};
+  const observation={generation:'g1',install_root:registered.install_root,storage_state:'AVAILABLE'};
+  const reconcile=(accepted,observed,authorizedChange)=>reconcileAcceptedMachineConfiguration({accepted,observed,authorizedChange});
+  assert.equal(reconcile(registered,observation).state,'MATCH');
+  // Missing installation volume is tested at the configuration boundary, not by breaking Cargo.
+  const unavailable=reconcile(registered,{generation:'g1',install_root:installRoot,storage_state:'UNAVAILABLE'});
+  assert.equal(unavailable.state,'UNAVAILABLE');
+  assert.deepEqual(unavailable.binding,{generation:'g1',install_root:registered.install_root});
+  assert.equal(unavailable.may_continue,false);
+  assert.equal(reconcile(registered,{...observation,install_root:'/tmp/alternate'}).state,'DRIFT');
+  assert.equal(reconcile(registered,{...observation,install_root:process.cwd()}).state,'DRIFT');
+  assert.equal(reconcile(registered,{...observation,install_root:os.homedir()}).state,'DRIFT');
+  assert.equal(reconcile(null,observation).state,'UNBOUND');
+  assert.equal(reconcile(registered,{...observation,generation:'g2'}).state,'DRIFT');
+  const proposed={...observation,generation:'g2',install_root:'/mnt/new-registered-root'};
+  const authorization={state:'QUALIFIED',from_generation:'g1',to_generation:'g2',
+    install_root:proposed.install_root,authority_receipt_ref:'ward:receipt:1',
+    qualification_receipt_ref:'hex:receipt:1'};
+  assert.equal(reconcile(registered,proposed,authorization).state,'CHANGE_QUALIFIED');
+  assert.equal(reconcile(registered,proposed,{...authorization,qualification_receipt_ref:''}).state,'DRIFT');
+  assert.equal(reconcile({...registered,generation:'g2',install_root:proposed.install_root},proposed).state,'MATCH');
+  assert.equal(reconcile(registered,observation).state,'MATCH');
+  // Reconnection requires a fresh observation, never a cached availability flag.
+  assert.equal(reconcile(registered,{...observation,storage_state:'UNAVAILABLE'}).may_continue,false);
+  assert.equal(reconcile(registered,{...observation,storage_state:'AVAILABLE'}).may_continue,true);
+  const sharedConsumers=['bins','hex','installer'].map(consumer_ref=>({consumer_ref,observed:observation}));
+  const sameGeneration=reconcileMachineConfigurationConsumers({accepted:registered,consumers:sharedConsumers});
+  assert.equal(sameGeneration.state,'MATCH');
+  assert.equal(sameGeneration.results.length,3);
+  assert.equal(sameGeneration.authority_granted,false);
+  const drifted=sharedConsumers.map(row=>row.consumer_ref==='hex'?{...row,observed:{...observation,generation:'g2'}}:row);
+  const disagreement=reconcileMachineConfigurationConsumers({accepted:registered,consumers:drifted});
+  assert.equal(disagreement.state,'BLOCKED');
+  assert.equal(disagreement.first_red,'MACHINE_CONSUMER_DRIFT');
+  assert.equal(reconcileMachineConfigurationConsumers({accepted:registered,consumers:[]}).state,'BLOCKED');
+  assert.equal(reconcileMachineConfigurationConsumers({accepted:registered,consumers:[sharedConsumers[0],sharedConsumers[0]]}).state,'BLOCKED');
+  assert.equal(reconcileMachineConfigurationConsumers({accepted:registered,consumers:sharedConsumers.map(row=>row.consumer_ref==='bins'?{...row,observed:{storage_state:'UNAVAILABLE'}}:row)}).first_red,'MACHINE_CONSUMER_UNAVAILABLE');
   const roots=[
     ['cargo','cargo'],
     ['pkg-config','pkg-config'],

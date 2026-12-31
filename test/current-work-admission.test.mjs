@@ -46,7 +46,7 @@ const recorded=Object.freeze({
   state:'RECORDED',
   jobRef:'job:7',
   replayed:false,
-  requestDigest:'digest:7',
+  requestDigest:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
 });
 
 const readback=Object.freeze({
@@ -58,7 +58,7 @@ const readback=Object.freeze({
   generation:'generation:work:7',
   deviceRef:'device:operator',
   jobState:'queued',
-  requestDigest:'digest:7',
+  requestDigest:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
 });
 
 function make({onboardingRow=onboarding,workRow=work,recordedRow=recorded,readbackRow=readback}={}){
@@ -130,7 +130,7 @@ for(const [name,patch,expected] of [
   ['work mismatch',{workRef:'work:other'},'CURRENT_WORK_ADMISSION_READBACK_WORK_MISMATCH'],
   ['generation mismatch',{generation:'generation:work:8'},'CURRENT_WORK_ADMISSION_READBACK_GENERATION_MISMATCH'],
   ['device mismatch',{deviceRef:'device:other'},'CURRENT_WORK_ADMISSION_READBACK_DEVICE_MISMATCH'],
-  ['digest mismatch',{requestDigest:'digest:other'},'CURRENT_WORK_ADMISSION_READBACK_DIGEST_MISMATCH'],
+  ['digest mismatch',{requestDigest:'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'},'CURRENT_WORK_ADMISSION_READBACK_DIGEST_MISMATCH'],
 ]){
   test('Switchboard '+name+' refuses',async()=>{
     await assert.rejects(()=>make({readbackRow:{...readback,...patch}})(request),new RegExp(expected));
@@ -153,4 +153,58 @@ test('all owner ports are required, no silent fallback',()=>{
   assert.throws(()=>createAuthenticatedCurrentWorkAdmission({}),/CURRENT_WORK_ADMISSION_WORK_READER_REQUIRED/);
   assert.throws(()=>createAuthenticatedCurrentWorkAdmission({readCurrentWork:async()=>work}),/CURRENT_WORK_ADMISSION_SWITCHBOARD_ADMIT_REQUIRED/);
   assert.throws(()=>createAuthenticatedCurrentWorkAdmission({readCurrentWork:async()=>work,admitCurrentWork:async()=>recorded}),/CURRENT_WORK_ADMISSION_SWITCHBOARD_READBACK_REQUIRED/);
+});
+
+test('malformed/missing/duplicate/overbound target coordinates refuse before any owner port',async()=>{
+  for(const targets of [undefined,null,{},'resource:planning',[],['same','same'],Array.from({length:17},(_,i)=>'resource:'+i),['unsafe/path']]){
+    let calls=0;
+    const admit=createAuthenticatedCurrentWorkAdmission({
+      readOnboarding:async()=>{calls++;return onboarding},
+      readCurrentWork:async()=>{calls++;return work},
+      admitCurrentWork:async()=>{calls++;return recorded},
+      readAdmission:async()=>{calls++;return readback},
+    });
+    await assert.rejects(()=>admit({...request,target_refs:targets}),/CURRENT_WORK_ADMISSION_TARGET/);
+    assert.equal(calls,0);
+  }
+});
+test('exact target denominator is canonical and duplicate-free before proposal',async()=>{
+  let proposal;
+  const admit=createAuthenticatedCurrentWorkAdmission({
+    readOnboarding:async()=>onboarding,
+    readCurrentWork:async()=>work,
+    admitCurrentWork:async(x)=>{proposal=x.proposal;return recorded},
+    readAdmission:async()=>readback,
+  });
+  await admit({...request,target_refs:['resource:z','resource:a']});
+  assert.deepEqual(proposal.targetRefs,['resource:a','resource:z']);
+});
+test('foreign or missing Switchboard observation schema refuses',async()=>{
+  for(const schema of [undefined,'foreign:broker/v1']){
+    await assert.rejects(()=>make({readbackRow:{...readback,schema}})(request),/CURRENT_WORK_ADMISSION_READBACK_SCHEMA_INVALID/);
+  }
+});
+test('unknown observed broker job state refuses without promoting authority',async()=>{
+  for(const jobState of ['unknown','CANCELLED','arbitrary:state']){
+    await assert.rejects(()=>make({readbackRow:{...readback,jobState}})(request),/CURRENT_WORK_ADMISSION_READBACK_STATE_INVALID/);
+  }
+});
+test('malformed recorded digest refuses before independent readback',async()=>{
+  let readbacks=0;
+  const admit=createAuthenticatedCurrentWorkAdmission({
+    readOnboarding:async()=>onboarding,
+    readCurrentWork:async()=>work,
+    admitCurrentWork:async()=>({...recorded,requestDigest:'not-a-sha256'}),
+    readAdmission:async()=>{readbacks++;return readback},
+  });
+  await assert.rejects(()=>admit(request),/CURRENT_WORK_ADMISSION_REQUEST_DIGEST_INVALID/);
+  assert.equal(readbacks,0);
+});
+test('each source-defined broker observation state remains visible without effect authority',async()=>{
+  for(const jobState of ['queued','in_flight','result_recorded','returned']){
+    const out=await make({readbackRow:{...readback,jobState}})(request);
+    assert.equal(out.job_state,jobState);
+    assert.equal(out.effect_authority,false);
+    assert.equal(out.provider_effect,false);
+  }
 });
